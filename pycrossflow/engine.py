@@ -1,0 +1,372 @@
+"""Planning, ids and fps, freshness policy, the resource-aware executor and `sh()`."""
+from __future__ import annotations
+
+import contextvars
+import hashlib
+import os
+import shlex
+import subprocess
+import threading
+import time
+import traceback
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from .config import FlowError, H, Point, say, suggest, warn
+from .rules import Artifact, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome
+from .store import Store
+
+_log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
+_hashes: dict[tuple[str, int, int], str] = {}
+
+
+def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None,
+       env: dict[str, str] | None = None, capture: bool = False) -> str | None:
+    """Run a command; tee it and its output into the current job's crossflow.log.
+
+    `env` is added to the inherited environment. Returns stdout if `capture`; raises
+    `CommandFailed` on a nonzero exit.
+    """
+    args = [os.fspath(a) for a in cmd]
+    logp = _log.get()
+    log = open(logp, "a") if logp else None
+    try:
+        if log:
+            log.write(f"$ {shlex.join(args)}\n")
+            log.flush()
+        p = subprocess.run(args, cwd=cwd, env={**os.environ, **env} if env else None, text=True,
+                           stdout=subprocess.PIPE if capture else log, stderr=log)
+        if log and capture:
+            log.write(p.stdout)
+    finally:
+        if log:
+            log.close()
+    if p.returncode:
+        raise CommandFailed(f"exit code {p.returncode}: {shlex.join(args)}"
+                            + (f" (log: {logp})" if logp else ""))
+    return p.stdout if capture else None
+
+
+def file_hash(p: Path) -> str:
+    """Content hash of a file, cached by (path, size, mtime_ns)."""
+    st = p.stat()
+    key = (str(p), st.st_size, st.st_mtime_ns)
+    if key not in _hashes:
+        with open(p, "rb") as f:
+            _hashes[key] = hashlib.file_digest(f, "sha256").hexdigest()[:20]
+    return _hashes[key]
+
+
+class Node:
+    """One artifact of the build graph, registered by id."""
+
+    def __init__(self, kind: type[Artifact], rule: Any, point: Point, ctx: Ctx, run: Callable):
+        self.kind, self.rule, self.point, self.run = kind, rule, point, run
+        self.reads, self.globs, self.paths, self.deps = ctx.reads, ctx.globs, ctx.paths, ctx.deps
+        self.id = H(rule.name, kind._xf_kind, rule.version, self.reads, self.globs,
+                    sorted(d.id for d in self.deps))
+        self.fp: str | None = None
+        self.chosen_fp: str | None = None
+        self.file_hashes: dict[str, str] = {}
+        self.status: str | None = None   # fresh | stale | missing (decided before building)
+        self.action: str | None = None   # use | reuse | build
+        self.result: Artifact | Outcome | None = None
+        self.fut: Future | None = None
+
+    @property
+    def name(self) -> str:
+        """`kind id12` for messages."""
+        return f"{self.kind._xf_kind} {self.id[:12]}"
+
+    def final(self) -> str:
+        """Status after execution: fresh, built, reused, or the outcome status."""
+        if isinstance(self.result, Outcome):
+            return self.result.status
+        return {"use": "fresh", "reuse": "reused", "build": "built"}.get(self.action or "", "?")
+
+
+class LocalExecutor:
+    """Thread executor that starts a job only when its resource demands fit the capacities."""
+
+    def __init__(self, caps: dict[str, int]):
+        self.caps, self.used = caps, dict.fromkeys(caps, 0)
+        self.queue: list[tuple[Callable, dict[str, int], Future]] = []
+        self.lock = threading.Lock()
+
+    def submit(self, fn: Callable[[], Any], demand: dict[str, int]) -> Future:
+        """Queue `fn` with resource `demand`; demands above capacity are clamped (job runs alone)."""
+        d = {}
+        for k, v in demand.items():
+            if v > self.caps[k]:
+                warn(f"demand {k}={v} exceeds capacity {self.caps[k]}; clamped, the job runs alone")
+            d[k] = min(v, self.caps[k])
+        fut: Future = Future()
+        with self.lock:
+            self.queue.append((fn, d, fut))
+        self._dispatch()
+        return fut
+
+    def _dispatch(self) -> None:
+        with self.lock:
+            for job in list(self.queue):
+                if all(self.used[k] + v <= self.caps[k] for k, v in job[1].items()):
+                    self.queue.remove(job)
+                    for k, v in job[1].items():
+                        self.used[k] += v
+                    threading.Thread(target=self._run, args=job, daemon=True).start()
+
+    def _run(self, fn: Callable, demand: dict[str, int], fut: Future) -> None:
+        try:
+            res, err = fn(), None
+        except BaseException as e:  # pragma: no cover - jobs return outcomes
+            res, err = None, e
+        with self.lock:
+            for k, v in demand.items():
+                self.used[k] -= v
+        self._dispatch()
+        fut.set_exception(err) if err else fut.set_result(res)
+
+
+class _Pending(FlowError):
+    """Dry run: a dynamic dependency would have to be built first."""
+
+
+class _Entry:
+    def __init__(self, owner: int):
+        self.owner, self.done = owner, threading.Event()
+        self.value: Node | None = None
+        self.error: BaseException | None = None
+
+
+class Engine:
+    """One invocation: plans requests, decides freshness bottom-up and builds what is needed."""
+
+    def __init__(self, flow: Any, *, stale: str = "auto", force: Iterable[Any] = (),
+                 jobs: int | None = None, dry: bool = False):
+        if stale not in ("auto", "reuse", "rebuild"):
+            raise FlowError(f"stale policy must be auto, reuse or rebuild, got {stale!r}")
+        self.flow, self.schema, self.root = flow, flow.schema(), Path(flow.root).resolve()
+        self.stale, self.dry = stale, dry
+        self.force = {flow.kind(k)._xf_kind for k in force}
+        self.store = Store(self.root)
+        self.executor = LocalExecutor({**flow.resources, **({"cpu": jobs} if jobs else {})})
+        self.memo: dict[tuple[type, Point], _Entry] = {}
+        self.nodes: dict[str, Node] = {}
+        self.waiting: dict[int, _Entry] = {}
+        self.lock = threading.RLock()
+        self.local = threading.local()
+
+    # ---- planning ------------------------------------------------------------------
+
+    def plan(self, kind: Any, point: Point) -> Node:
+        """Plan (kind, point), memoized; concurrent requests wait, cycles raise."""
+        kind = self.flow.kind(kind)
+        me, key = threading.get_ident(), (kind, point)
+        stack = self.local.__dict__.setdefault("stack", [])
+        with self.lock:
+            e = self.memo.get(key)
+            mine = e is None
+            if e is None:
+                e = self.memo[key] = _Entry(me)
+            elif not e.done.is_set():
+                t: int | None = e.owner
+                while t is not None:
+                    if t == me:
+                        raise FlowError("dependency cycle: " + " -> ".join([*stack, kind._xf_kind]))
+                    w = self.waiting.get(t)
+                    t = w.owner if w and not w.done.is_set() else None
+                self.waiting[me] = e
+        if mine:
+            stack.append(kind._xf_kind)
+            try:
+                e.value = self._plan(kind, point)
+            except BaseException as x:
+                if not isinstance(x, (FlowError, NotApplicable, Infeasible)) and \
+                        not getattr(x, "_xf_shown", False):
+                    say(f"error while planning {kind._xf_kind} at {point}:\n{traceback.format_exc()}")
+                    x._xf_shown = True  # type: ignore[attr-defined]
+                e.error = x
+            finally:
+                stack.pop()
+                e.done.set()
+        else:
+            e.done.wait()
+            with self.lock:
+                self.waiting.pop(me, None)
+        if e.error is not None:
+            raise e.error
+        return e.value  # type: ignore[return-value]
+
+    def _plan(self, kind: type[Artifact], point: Point) -> Node:
+        cfg = self.schema.flatten(point)
+        rules = self.flow.rules_for(kind)
+        ok = [r for r in rules if r.applies(cfg)]
+        if not ok:
+            raise NotApplicable(f"no rule for {kind._xf_kind} applies at {point}; candidates: "
+                                + ", ".join(r.describe() for r in rules))
+        if len(ok) > 1:
+            raise FlowError(f"rules {', '.join(r.name for r in ok)} all produce {kind._xf_kind} at "
+                            f"{point}; make their `when` conditions disjoint")
+        ctx = Ctx(self, point, cfg)
+        try:
+            run = ok[0].fn(ctx)
+        finally:
+            ctx._sealed = True
+        if not callable(run):
+            raise FlowError(f"rule {ok[0].name}: plan must return the run callable, got {run!r}")
+        node = Node(kind, ok[0], point, ctx, run)
+        with self.lock:
+            return self.nodes.setdefault(node.id, node)
+
+    def wait(self, node: Node) -> Artifact:
+        """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""
+        r = self.ensure(node).result()
+        if isinstance(r, Artifact):
+            return r
+        if r.status == "infeasible":
+            raise Infeasible(f"{node.kind._xf_kind} infeasible: {r.reason}")
+        if r.status == "pending":
+            raise _Pending(f"needs {node.name} built first (dynamic dependency)")
+        raise FlowError(f"{node.name} {r.status}: {r.reason}")
+
+    # ---- deciding and building -----------------------------------------------------
+
+    def ensure(self, node: Node) -> Future:
+        """Future of `node`'s result; decides (and builds) once all deps are done."""
+        with self.lock:
+            if node.fut is not None:
+                return node.fut
+            node.fut = Future()
+        futs = [self.ensure(d) for d in node.deps]
+        left = [len(futs)]
+
+        def dep_done(_: Any) -> None:
+            with self.lock:
+                left[0] -= 1
+                go = left[0] == 0
+            if go:
+                self._start(node)
+        for f in futs:
+            f.add_done_callback(dep_done)
+        if not futs:
+            self._start(node)
+        return node.fut
+
+    def _finish(self, node: Node, res: Artifact | Outcome) -> None:
+        node.result = res
+        node.fut.set_result(res)  # type: ignore[union-attr]
+
+    def _start(self, node: Node) -> None:
+        try:
+            res = self._decide(node)
+        except Exception as e:
+            res = Outcome("failed", f"{type(e).__name__}: {e}")
+        if res is not None:
+            self._finish(node, res)
+
+    def _decide(self, node: Node) -> Artifact | Outcome | None:
+        bad = [d for d in node.deps if isinstance(d.result, Outcome) and d.result.status != "pending"]
+        for d in sorted(bad, key=lambda d: d.result.status == "infeasible"):  # type: ignore[union-attr]
+            r: Outcome = d.result  # type: ignore[assignment]
+            if r.status == "infeasible":
+                return Outcome("infeasible", f"{d.kind._xf_kind} infeasible: {r.reason}")
+            return Outcome("blocked", f"{d.name} {r.status}: {r.reason}")
+        node.file_hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
+        node.fp = H(node.id, node.rule.code, node.file_hashes,
+                    {d.id: d.chosen_fp for d in node.deps})
+        done = self.store.complete(node.id)
+        node.status = "fresh" if node.fp in done else "stale" if done else "missing"
+        forced = node.kind._xf_kind in self.force
+        if node.status == "fresh" and not forced:
+            r = self.store.load(node.kind, node.id, node.fp)
+            if r is not None:
+                node.action, node.chosen_fp = "use", node.fp
+                return r
+            node.status = "missing"  # stored result no longer matches its kind
+        if node.status == "stale" and not forced and (
+                self.stale == "reuse" or self.stale == "auto" and node.rule.sticky):
+            fp = self.store.latest(node.id)
+            r = self.store.load(node.kind, node.id, fp) if fp else None
+            if r is not None:
+                warn(f"reusing stale {node.name}{' (sticky)' if node.rule.sticky else ''}; "
+                     f"rebuild with --stale=rebuild or --force {node.kind._xf_kind}")
+                node.action, node.chosen_fp = "reuse", fp
+                return r
+        node.action, node.chosen_fp = "build", node.fp
+        if self.dry:
+            return Outcome("pending", "would be built")
+        fut = self.executor.submit(lambda: self._build(node), node.rule.resources)
+        fut.add_done_callback(lambda f: self._finish(node, f.result()))
+        return None
+
+    def _build(self, node: Node) -> Artifact | Outcome:
+        try:
+            with self.store.lock(node.id):
+                if node.kind._xf_kind not in self.force and node.fp in self.store.complete(node.id):
+                    r = self.store.load(node.kind, node.id, node.fp)  # built by another process
+                    if r is not None:
+                        node.action = "use"
+                        return r
+                out = self.store.prepare(node.id, node.fp)  # type: ignore[arg-type]
+                say(f"build {node.name} {node.point}")
+                t0, token = time.time(), _log.set(out / "crossflow.log")
+                try:
+                    result: Artifact | Outcome = node.run(out)
+                    if not isinstance(result, node.kind):
+                        raise FlowError(f"rule {node.rule.name} returned {result!r}, expected a "
+                                        f"{node.kind.__name__}")
+                    result.out = out
+                except Infeasible as e:
+                    result = Outcome("infeasible", e.reason)
+                except Exception as e:
+                    with open(out / "crossflow.log", "a") as f:
+                        f.write(traceback.format_exc())
+                    dest = self.store.fail(node, out)
+                    say(f"FAILED {node.name}: {e} (see {dest})")
+                    return Outcome("failed", f"{type(e).__name__}: {e} (see {dest})")
+                finally:
+                    _log.reset(token)
+                self.store.commit(node, out, result, t0)
+                return result
+        except Exception as e:
+            return Outcome("failed", f"{type(e).__name__}: {e}")
+
+    # ---- requests --------------------------------------------------------------------
+
+    def run(self, kind: Any, points: list[Point]) -> list[tuple[Point, Node | None, Any]]:
+        """Plan all points (in a thread pool), then build; one (point, node, result) per point."""
+        kind = self.flow.kind(kind)
+
+        def request(p: Point) -> Node | Outcome:
+            try:
+                return self.plan(kind, p)
+            except NotApplicable as e:
+                return Outcome("n/a", e.reason)
+            except Infeasible as e:
+                return Outcome("infeasible", e.reason)
+            except _Pending as e:
+                return Outcome("pending", str(e))
+            except Exception as e:
+                return Outcome("failed", f"{type(e).__name__}: {e}")
+        with ThreadPoolExecutor(max_workers=max(1, min(32, len(points)))) as pool:
+            planned = list(pool.map(request, points))
+        for f in [self.ensure(n) for n in planned if isinstance(n, Node)]:
+            f.result()
+        return [(p, n, n.result) if isinstance(n, Node) else (p, None, n)
+                for p, n in zip(points, planned)]
+
+    def graph(self) -> list[Node]:
+        """All planned nodes, dependencies first."""
+        seen: set[str] = set()
+        out: list[Node] = []
+
+        def visit(n: Node) -> None:
+            if n.id not in seen:
+                seen.add(n.id)
+                for d in n.deps:
+                    visit(d)
+                out.append(n)
+        for n in list(self.nodes.values()):
+            visit(n)
+        return out

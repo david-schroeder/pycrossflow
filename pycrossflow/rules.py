@@ -1,0 +1,239 @@
+"""Artifacts, rules, rule selection, the plan context, deps and outcomes."""
+from __future__ import annotations
+
+import ast
+import copy
+import glob
+import inspect
+import json
+import marshal
+import os
+import textwrap
+import typing
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+from .config import (Config, ConfigError, ConfigView, FlowError, Group, H, TrackedView,
+                     snake, suggest, tname, type_allowed, type_check, warn)
+
+K = TypeVar("K", bound="Artifact")
+
+
+class NotApplicable(Exception):
+    """The requested artifact does not apply at this point. Data, not a crash; not cached."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Infeasible(Exception):
+    """Raised by run when the artifact can't be made at this point. Cached like a result."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class CommandFailed(FlowError):
+    """A command run with `sh()` exited with a nonzero status."""
+
+
+class Outcome:
+    """A request that produced no artifact: `.status` (n/a, infeasible, failed, blocked, pending)
+    and `.reason`."""
+
+    def __init__(self, status: str, reason: str):
+        self.status, self.reason = status, reason
+
+    def error(self) -> Exception:
+        """The exception equivalent to this outcome."""
+        if self.status == "n/a":
+            return NotApplicable(self.reason)
+        if self.status == "infeasible":
+            return Infeasible(self.reason)
+        return FlowError(f"{self.status}: {self.reason}")
+
+    def __repr__(self) -> str:
+        return f"Outcome({self.status!r}, {self.reason!r})"
+
+
+class Artifact:
+    """Base of artifact kinds. Fields are annotations; instances are built with keyword arguments.
+
+    Kind name: snake_case class name or the `name=` class keyword. Attributes `out` (the
+    artifact's directory) and `meta` (its meta.json) are reserved.
+    """
+
+    def __init_subclass__(cls, name: str | None = None, **kw: Any) -> None:
+        super().__init_subclass__(**kw)
+        cls._xf_kind = name or snake(cls.__name__)
+
+    @classmethod
+    def _fields(cls) -> dict[str, Any]:
+        f = cls.__dict__.get("_xf_fields")
+        if f is None:
+            try:
+                f = typing.get_type_hints(cls)
+            except Exception as e:
+                raise FlowError(f"artifact {cls.__name__}: cannot resolve annotations: {e}") from None
+            for n, tp in f.items():
+                if n in ("out", "meta") or n.startswith("_"):
+                    raise FlowError(f"artifact {cls.__name__}: field name {n!r} is reserved")
+                if not type_allowed(tp, (Path,)):
+                    raise FlowError(f"artifact {cls.__name__}: field {n!r} has type {tname(tp)}, "
+                                    "not a config type, Path, list[Path] or dict[str, Path]")
+            cls._xf_fields = f
+        return f
+
+    def __init__(self, **kw: Any):
+        cls, fields = type(self), self._fields()
+        for k in kw:
+            if k not in fields:
+                raise TypeError(f"{cls.__name__}: unknown field {k!r}{suggest(k, fields)}")
+        for n, tp in fields.items():
+            if n in kw:
+                v = kw[n]
+            elif hasattr(cls, n):
+                v = copy.deepcopy(getattr(cls, n))
+            else:
+                raise TypeError(f"{cls.__name__}: missing field {n!r}")
+            if not type_check(v, tp):
+                raise TypeError(f"{cls.__name__}.{n} must be {tname(tp)}, got {type(v).__name__} {v!r}")
+            self.__dict__[n] = v
+        self.out: Path | None = None
+
+    @property
+    def meta(self) -> dict[str, Any]:
+        """The artifact's meta.json as a dict (empty before it is stored)."""
+        return json.loads((self.out / "meta.json").read_text()) if self.out else {}
+
+    def __eq__(self, other: object) -> bool:
+        return type(other) is type(self) and fields(other) == fields(self)  # type: ignore[arg-type]
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in fields(self).items())})"
+
+
+def fields(a: Artifact) -> dict[str, Any]:
+    """An artifact's declared fields and their values."""
+    return {n: a.__dict__[n] for n in a._fields()}
+
+
+def code_hash(fn: Callable) -> str:
+    """Hash of a function's source (decorators, comments and formatting excluded)."""
+    try:
+        node = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
+        node.decorator_list = []  # type: ignore[attr-defined]
+        return H(ast.dump(node))
+    except Exception:
+        return H(marshal.dumps(fn.__code__).hex())
+
+
+class Rule:
+    """A registered rule: plans one artifact kind, optionally only where `when` holds."""
+
+    def __init__(self, fn: Callable, kind: type[Artifact], when: Any, version: Any,
+                 sticky: bool, resources: dict[str, int], name: str):
+        if not (isinstance(kind, type) and issubclass(kind, Artifact)):
+            raise FlowError(f"rule {name}: {kind!r} is not an Artifact subclass")
+        self.fn, self.kind, self.version, self.sticky = fn, kind, version, sticky
+        self.resources, self.name = resources, name
+        self.when = list(when) if isinstance(when, (list, tuple)) else [] if when is None else [when]
+        for w in self.when:
+            if isinstance(w, type) and not issubclass(w, Group) or not callable(w):
+                raise FlowError(f"rule {name}: when={w!r} must be a variant class or a callable")
+        self.code = code_hash(fn)
+
+    def applies(self, cfg: Config) -> bool:
+        """Evaluate `when` (untracked) at `cfg`."""
+        for w in self.when:
+            ok = cfg.matches(w) if isinstance(w, type) else w(ConfigView(cfg))
+            if not ok:
+                return False
+        return True
+
+    def describe(self) -> str:
+        """`name (when=...)` for messages."""
+        if not self.when:
+            return self.name
+        return f"{self.name} (when={', '.join(getattr(w, '__name__', repr(w)) for w in self.when)})"
+
+
+class Dep:
+    """Handle to an artifact declared with `c.need()`; in run it resolves to the built artifact."""
+
+    __slots__ = ("_node",)
+
+    def __init__(self, node: Any):
+        object.__setattr__(self, "_node", node)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        r = self._node.result
+        if not isinstance(r, Artifact):
+            raise FlowError(f"{self!r}.{name}: the dep is not built yet; dep fields are available in "
+                            "run (use c.value() to read an artifact during plan)")
+        return getattr(r, name)
+
+    def __repr__(self) -> str:
+        return f"Dep({self._node.kind._xf_kind} {self._node.id[:12]})"
+
+
+class Ctx(TrackedView):
+    """The plan context `c`: tracked config reads plus dependency and file declarations."""
+
+    def __init__(self, engine: Any, point: Any, cfg: Config):
+        super().__init__(cfg)
+        self._engine, self._point = engine, point
+        self.globs: list[str] = []
+        self.paths: list[Path] = []
+        self.deps: list[Any] = []
+
+    def peek(self, key: str) -> Any:
+        """Untracked read, only for execution hints (threads, verbosity)."""
+        self._guard("c.peek()")
+        return self._cfg.get(key)
+
+    def values(self, key: str) -> list:
+        """Domain of a group key or an `Axis` field (untracked)."""
+        self._guard("c.values()")
+        return self._cfg.schema.domain(key)
+
+    def need(self, kind: type[K], overrides: dict[str, Any] | None = None, /, *,
+             optional: bool = False, **groups: Any) -> K:
+        """Declare a dep on `kind` at this point plus overrides; returns a `Dep` typed as `kind`."""
+        self._guard("c.need()")
+        point = self._cfg.schema.point({**(overrides or {}), **groups}, base=self._point)
+        try:
+            node = self._engine.plan(kind, point)
+        except NotApplicable as e:
+            if optional:
+                return None  # type: ignore[return-value]
+            raise NotApplicable(f"needs {getattr(kind, '_xf_kind', kind)}: {e.reason}") from None
+        self.deps.append(node)
+        return Dep(node)  # type: ignore[return-value]
+
+    def value(self, kind: type[K], overrides: dict[str, Any] | None = None, /, **groups: Any) -> K:
+        """Like `need`, but blocks until the artifact is built and returns it (dynamic dep)."""
+        self._guard("c.value()")
+        dep = self.need(kind, overrides, **groups)
+        return self._engine.wait(dep._node)  # type: ignore[attr-defined]
+
+    def files(self, *globs: str) -> list[Path]:
+        """Declare source files by glob (relative to the project root); returns sorted paths."""
+        self._guard("c.files()")
+        root, found = self._engine.root, set()
+        for g in globs:
+            hits = {Path(p) for p in glob.glob(str(root / g), recursive=True) if os.path.isfile(p)}
+            if not hits:
+                warn(f"c.files(): pattern {g!r} matches nothing")
+            found |= hits
+        self.globs += globs
+        self.paths += sorted(found - set(self.paths))
+        return sorted(found)
+
+    def skip(self, reason: str) -> typing.NoReturn:
+        """Raise `NotApplicable(reason)`."""
+        raise NotApplicable(reason)

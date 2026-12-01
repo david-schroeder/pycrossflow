@@ -1,12 +1,18 @@
 """The Flow object, project loading and the Python API."""
 from __future__ import annotations
 
+import importlib.util
+import itertools
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 
-from .config import ConfigError, Group, Params, Schema
+from .config import ConfigError, FlowError, Group, Params, Point, Schema, is_container, suggest
+from .engine import Engine, Node
+from .rules import Artifact, Outcome, Rule
+
+K = TypeVar("K", bound=Artifact)
 
 
 class Flow:
@@ -16,6 +22,8 @@ class Flow:
         self.resources = {"cpu": os.cpu_count() or 1, **(resources or {})}
         caller = sys._getframe(1).f_globals.get("__file__")
         self.root = Path(caller).resolve().parent if caller else Path.cwd()
+        self.rules: list[Rule] = []
+        self.kinds: dict[str, type[Artifact]] = {}
         self._configs: list[type] = []
         self._schema: Schema | None = None
 
@@ -33,3 +41,119 @@ class Flow:
         if self._schema is None:
             self._schema = Schema(self._configs)
         return self._schema
+
+    def rule(self, kind: type[Artifact], *, when: Any = None, version: Any = 0, sticky: bool = False,
+             resources: dict[str, int] | None = None, name: str | None = None) -> Callable:
+        """Decorator registering a rule function that plans `kind` (see spec §4.2)."""
+        def deco(fn: Callable) -> Callable:
+            r = Rule(fn, kind, when, version, sticky, dict({"cpu": 1} if resources is None else resources),
+                     name or f"{fn.__module__}.{fn.__qualname__}")
+            for res in r.resources:
+                if res not in self.resources:
+                    raise FlowError(f"rule {r.name}: unknown resource {res!r}{suggest(res, self.resources)}")
+            if any(x.name == r.name for x in self.rules):
+                raise FlowError(f"duplicate rule name {r.name!r}")
+            other = self.kinds.get(kind._xf_kind)
+            if other is not None and other is not kind:
+                raise FlowError(f"kind name {kind._xf_kind!r} is used by {other.__name__} and {kind.__name__}")
+            kind._fields()
+            self.kinds[kind._xf_kind] = kind
+            self.rules.append(r)
+            return fn
+        return deco
+
+    def kind(self, k: str | type[K]) -> type[K]:
+        """Resolve a kind name or class to a registered kind."""
+        if isinstance(k, str):
+            if k not in self.kinds:
+                raise FlowError(f"unknown kind {k!r}{suggest(k, self.kinds)}; kinds: {', '.join(self.kinds)}")
+            return self.kinds[k]  # type: ignore[return-value]
+        if self.kinds.get(getattr(k, "_xf_kind", None)) is not k:
+            raise FlowError(f"no rule produces {getattr(k, '__name__', k)!r}")
+        return k
+
+    def rules_for(self, kind: type[Artifact]) -> list[Rule]:
+        """Rules producing `kind`."""
+        return [r for r in self.rules if r.kind is kind]
+
+    def expand(self, spec: dict[str, Any] | None) -> tuple[list[Point], list[str]]:
+        """Expand a sweep spec into validated points; also return the swept keys.
+
+        `"*"` sweeps a domain; a list sweeps a group key or scalar field (list and dict
+        fields take the value as is); anything else is a single value.
+        """
+        s = self.schema()
+        keys, choices, swept = [], [], []
+        for k, v in (spec or {}).items():
+            if isinstance(v, str) and v == "*":
+                vals = s.domain(k)
+            elif isinstance(v, list) and not (k in s.types and is_container(s.types[k])):
+                vals = v
+            else:
+                vals = [v]
+            keys.append(k)
+            choices.append(vals)
+            if len(vals) > 1 or v == "*":
+                swept.append(k)
+        points = [s.point(dict(zip(keys, combo))) for combo in itertools.product(*choices)]
+        for p in points:
+            s.flatten(p)  # validate every point before planning starts
+        return points, swept
+
+    def sweep(self, kind: str | type[K], spec: dict[str, Any] | None = None,
+              **opts: Any) -> list[tuple[Point, K | Outcome]]:
+        """Build `kind` at every point of `spec`; one (point, artifact or Outcome) per point.
+
+        Options: `stale=`, `force=`, `jobs=`.
+        """
+        points, _ = self.expand(spec)
+        return [(p, r) for p, _, r in Engine(self, **opts).run(kind, points)]
+
+    def get(self, kind: str | type[K], overrides: dict[str, Any] | None = None, **opts: Any) -> K:
+        """Build `kind` at one point and return it; raises if it is n/a, infeasible or failed."""
+        p = self.schema().point(overrides or {})
+        self.schema().flatten(p)
+        ((_, _, r),) = Engine(self, **opts).run(kind, [p])
+        if isinstance(r, Outcome):
+            raise r.error()
+        return r
+
+    def plan(self, kind: str | type[K], spec: dict[str, Any] | None = None, **opts: Any) -> list[Node]:
+        """Dry run: all nodes (dependencies first) with `.status` and planned `.action`."""
+        points, _ = self.expand(spec)
+        eng = Engine(self, dry=True, **opts)
+        eng.run(kind, points)
+        return eng.graph()
+
+
+def find_project(start: Path | None = None) -> Path:
+    """Find crossflow.py by walking up from `start` (default: the current directory)."""
+    d = (start or Path.cwd()).resolve()
+    for c in [d, *d.parents]:
+        if (c / "crossflow.py").is_file():
+            return c / "crossflow.py"
+    raise FlowError("no crossflow.py found in the current directory or its parents (use -f PATH)")
+
+
+def load(path: str | os.PathLike | None = None) -> Flow:
+    """Import the project file (found by walking up, or `path`) and return its `flow`.
+
+    The current directory changes to the project root, so relative paths in the project
+    (such as Axis domains) resolve against it.
+    """
+    p = Path(path).resolve() if path else find_project()
+    if not p.is_file():
+        raise FlowError(f"project file {p} not found")
+    os.chdir(p.parent)
+    if str(p.parent) not in sys.path:
+        sys.path.insert(0, str(p.parent))
+    spec = importlib.util.spec_from_file_location("crossflow", p)
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules["crossflow"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    flow = getattr(mod, "flow", None)
+    if not isinstance(flow, Flow):
+        raise FlowError(f"{p} must define a module-level `flow = Flow(...)`")
+    flow.root = p.parent
+    flow.schema()
+    return flow
