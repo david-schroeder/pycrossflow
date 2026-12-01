@@ -25,28 +25,54 @@ export function fmtValue(v: unknown): string {
   return typeof v === 'string' ? v : JSON.stringify(v)
 }
 
-/** Per kind, the values that tell its nodes apart: from what each node uses (variants by name;
- *  a group's fields only where they vary within one variant), or from its point if unknown. */
+/** Per kind, the values that tell its nodes apart: from what each node uses (variants by name,
+ *  group fields by value), or from its point if unknown. Two nodes are told apart by a key only
+ *  if both use it with different values; not using a key says nothing a reader can see.
+ *  - Keys are picked greedily, the one that tells the most pairs apart first (a variant before a
+ *    field on a tie), and labels keep that order, so the most telling value comes first and
+ *    survives truncation. A field brings its variant along as a candidate, right before it.
+ *  - Each node then drops the keys it doesn't need, fields before variants, last picked first:
+ *    `bench=median icache=4096` next to `bench=median cpu=picorv32`. */
 export function pointLabels(nodes: GNode[]): Map<string, string> {
   const byKind = new Map<string, GNode[]>()
   for (const n of nodes) byKind.set(n.kind, [...(byKind.get(n.kind) ?? []), n])
   const out = new Map<string, string>()
+  const isField = (k: string) => k.includes('.')
   for (const group of byKind.values()) {
     const vals = (n: GNode): Record<string, string> => n.uses
       ? Object.fromEntries(Object.entries(n.uses).map(([k, v]) => [k, v.map(fmtValue).join('|')]))
       : Object.fromEntries(Object.entries(n.point).map(([k, v]) => [k, fmtValue(v)]))
-    const rows = group.map((n) => ({ n, v: vals(n) }))
-    const keys = new Set(rows.flatMap((r) => Object.keys(r.v)))
-    let varying = [...keys].filter((k) => new Set(rows.map((r) => r.v[k])).size > 1)
-    varying = varying.filter((k) => {
+    const rows = group.map((n) => vals(n))
+    const splits = (a: Record<string, string>, b: Record<string, string>, k: string) => k in a && k in b && a[k] !== b[k]
+    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))]
+    // pairs not yet told apart
+    let open: [number, number][] = []
+    for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) open.push([i, j])
+    const chosen: string[] = []
+    while (open.length) {
+      const scored = keys.filter((k) => !chosen.includes(k))
+        .map((k) => ({ k, n: open.filter(([i, j]) => splits(rows[i], rows[j], k)).length }))
+        .filter((s) => s.n > 0)
+        .sort((a, b) => b.n - a.n || Number(isField(a.k)) - Number(isField(b.k)) || a.k.localeCompare(b.k))
+      if (!scored.length) break
+      const k = scored[0].k
       const g = k.split('.')[0]
-      if (!k.includes('.') || !varying.includes(g)) return true
-      const seen = new Map<string | undefined, string | undefined>()   // variant -> field value
-      return rows.some((r) => seen.has(r.v[g]) ? seen.get(r.v[g]) !== r.v[k] : (seen.set(r.v[g], r.v[k]), false))
-    }).sort((a, b) => Number(a.includes('.')) - Number(b.includes('.')) || a.localeCompare(b))
-    for (const r of rows) {
-      out.set(r.n.id, varying.filter((k) => k in r.v).map((k) => `${k.split('.').pop()}=${r.v[k]}`).join(' '))
+      if (isField(k) && keys.includes(g) && !chosen.includes(g)) chosen.push(g)
+      chosen.push(k)
+      open = open.filter(([i, j]) => !splits(rows[i], rows[j], k))
     }
+    rows.forEach((r, i) => {
+      // how many other nodes `r` can't be told apart from with `ks`
+      const confused = (ks: string[]) => rows.filter((o, j) => j !== i && !ks.some((k) => splits(r, o, k))).length
+      let keep = chosen.filter((k) => k in r)
+      const base = confused(keep)
+      const order = [...keep].reverse().sort((a, b) => Number(isField(b)) - Number(isField(a)))
+      for (const k of order) {
+        const without = keep.filter((x) => x !== k)
+        if (confused(without) <= base) keep = without
+      }
+      out.set(group[i].id, keep.map((k) => `${k.split('.').pop()}=${r[k]}`).join(' '))
+    })
   }
   return out
 }
