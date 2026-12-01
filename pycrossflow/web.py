@@ -216,12 +216,14 @@ class App:
             requests = [self._plan_request(eng, line) for line in self.requests]
             self.nodes = {n.id: n for n in eng.graph()}
             self.orphans = {i: m for i, m in stored.items() if i not in self.nodes}
-            live = self._live()
+            live, uses = self._live(), self._uses()
             nodes = [self._node(n, live.get(n.id), n.id in stored) for n in self.nodes.values()]
             nodes += [{"id": i, "kind": m["kind"], "point": m["point"], "status": "orphan",
                        "reason": "stored, but the current flow no longer produces it at its point",
                        "deps": [d["id"] for d in m["deps"]], "rule": m["rule"], "stored": True}
                       for i, m in self.orphans.items()]
+            for n in nodes:
+                n["uses"] = uses.get(n["id"], {})
             return {"project": {"root": str(self.flow.root), "name": self.flow.root.name,
                                 "store": str(self.store.base)},
                     "nodes": nodes, "requests": requests,
@@ -258,6 +260,39 @@ class App:
         except Exception as e:
             r["error"] = f"{type(e).__name__}: {e}"
         return r
+
+    def _uses(self) -> dict[str, dict[str, list[Any]]]:
+        """id -> {key: values} an artifact depends on, through its deps too: the config it read,
+        the variant of each group whose fields it read, and the variant its rule's `when`
+        selected (a read that ids don't track)."""
+        direct: dict[str, dict[str, list[Any]]] = {}
+        deps: dict[str, list[str]] = {}
+        schema = self.flow.schema()
+        for n in self.nodes.values():
+            u = {k: [v] for k, v in n.reads.items()}
+            groups = {k.split(".")[0] for k in n.reads if "." in k and k.split(".")[0] in schema.groups}
+            groups |= {schema.root_key[w._xf_root] for w in n.rule.when
+                       if isinstance(w, type) and getattr(w, "_xf_root", None) in schema.root_key}
+            for g in groups:
+                sel = schema.flatten(n.point).sel[g]
+                if sel:
+                    u.setdefault(g, [sel])
+            direct[n.id], deps[n.id] = u, [d.id for d in n.deps]
+        for i, m in self.orphans.items():
+            direct[i] = {k: [v] for k, v in m.get("reads", {}).items()}
+            deps[i] = [d["id"] for d in m.get("deps", [])]
+        done: dict[str, dict[str, list[Any]]] = {}
+
+        def total(i: str) -> dict[str, list[Any]]:
+            if i not in done:
+                out = {k: list(v) for k, v in direct.get(i, {}).items()}
+                done[i] = out   # guards against (impossible) cycles
+                for d in deps.get(i, []):
+                    for k, vs in total(d).items():
+                        cur = out.setdefault(k, [])
+                        cur += [v for v in vs if v not in cur]
+            return done[i]
+        return {i: total(i) for i in direct}
 
     def _live(self) -> dict[str, tuple[str, str]]:
         """id -> (status, reason) from jobs: running work, and failures of finished jobs."""

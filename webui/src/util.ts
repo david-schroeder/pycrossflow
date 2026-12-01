@@ -25,17 +25,27 @@ export function fmtValue(v: unknown): string {
   return typeof v === 'string' ? v : JSON.stringify(v)
 }
 
-/** Per kind, the point keys whose values differ between its nodes: what tells them apart. */
+/** Per kind, the values that tell its nodes apart: from what each node uses (variants by name;
+ *  a group's fields only where they vary within one variant), or from its point if unknown. */
 export function pointLabels(nodes: GNode[]): Map<string, string> {
   const byKind = new Map<string, GNode[]>()
   for (const n of nodes) byKind.set(n.kind, [...(byKind.get(n.kind) ?? []), n])
   const out = new Map<string, string>()
   for (const group of byKind.values()) {
-    const keys = new Set<string>()
-    for (const n of group) for (const k of Object.keys(n.point)) keys.add(k)
-    const varying = [...keys].filter((k) => new Set(group.map((n) => fmtValue(n.point[k]))).size > 1).sort()
-    for (const n of group) {
-      out.set(n.id, varying.filter((k) => k in n.point).map((k) => `${k.split('.').pop()}=${fmtValue(n.point[k])}`).join(' '))
+    const vals = (n: GNode): Record<string, string> => n.uses
+      ? Object.fromEntries(Object.entries(n.uses).map(([k, v]) => [k, v.map(fmtValue).join('|')]))
+      : Object.fromEntries(Object.entries(n.point).map(([k, v]) => [k, fmtValue(v)]))
+    const rows = group.map((n) => ({ n, v: vals(n) }))
+    const keys = new Set(rows.flatMap((r) => Object.keys(r.v)))
+    let varying = [...keys].filter((k) => new Set(rows.map((r) => r.v[k])).size > 1)
+    varying = varying.filter((k) => {
+      const g = k.split('.')[0]
+      if (!k.includes('.') || !varying.includes(g)) return true
+      const seen = new Map<string | undefined, string | undefined>()   // variant -> field value
+      return rows.some((r) => seen.has(r.v[g]) ? seen.get(r.v[g]) !== r.v[k] : (seen.set(r.v[g], r.v[k]), false))
+    }).sort((a, b) => Number(a.includes('.')) - Number(b.includes('.')) || a.localeCompare(b))
+    for (const r of rows) {
+      out.set(r.n.id, varying.filter((k) => k in r.v).map((k) => `${k.split('.').pop()}=${r.v[k]}`).join(' '))
     }
   }
   return out
