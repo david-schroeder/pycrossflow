@@ -243,6 +243,7 @@ class Engine:
             raise NotApplicable(f"action {action.describe()} does not apply at {point}")
         ctx = Ctx(self, point, cfg)
         run = self._call_plan(action, ctx)
+        self.action_deps = ctx.deps
         for f in [self.ensure(d) for d in ctx.deps]:
             f.result()
         for d in ctx.deps:
