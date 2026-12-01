@@ -1,4 +1,4 @@
-"""Command-line front end: `xflow get | show | ls | gc`."""
+"""Command-line front end: `xflow get | show | do | ls | gc | web`."""
 from __future__ import annotations
 
 import argparse
@@ -547,8 +547,15 @@ def cmd_runs(flow: Flow, a: argparse.Namespace) -> int:
     return runs(flow, a)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Entry point of the `xflow` command."""
+def cmd_web(flow: Flow, a: argparse.Namespace) -> int:
+    """`xflow web`: serve the optional web UI (pycrossflow.web)."""
+    from .web import serve
+    serve(flow, a.host, a.port, a.open)
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    """The `xflow` argument parser (also used by the web UI's command line)."""
     def common(default: Any) -> argparse.ArgumentParser:
         p = argparse.ArgumentParser(add_help=False)
         p.add_argument("-f", dest="file", metavar="PATH", default=default,
@@ -609,7 +616,16 @@ def main(argv: list[str] | None = None) -> int:
     ru.add_argument("--stop", metavar="RUN", help="end a run")
     ru.add_argument("--log", metavar="RUN", help="print what a run says, until it ends")
     ru.add_argument("--json", action="store_true", help="everything, as JSON")
-    a = rebuild_option(ap.parse_args(argv))
+    w = sub.add_parser("web", parents=[common(argparse.SUPPRESS)], help="serve the web UI")
+    w.add_argument("--host", default="127.0.0.1", help="address to listen on (default: localhost only)")
+    w.add_argument("--port", type=int, default=8765)
+    w.add_argument("--open", action="store_true", help="open it in a browser")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point of the `xflow` command."""
+    a = rebuild_option(parser().parse_args(argv))
     global _CWD
     _CWD = os.getcwd()
     if getattr(a, "link", None):
@@ -622,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
                                           for m in getattr(a, name).split(",")))
         flow = load(a.file)
         return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "check": cmd_check, "gc": cmd_gc,
-                "runs": cmd_runs}[a.cmd](flow, a)
+                "runs": cmd_runs, "web": cmd_web}[a.cmd](flow, a)
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
