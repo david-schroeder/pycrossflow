@@ -338,6 +338,56 @@ earlier number is given.
     - **Sweeps:** at most 5 windows. A sweep beyond that is an error, since a hundred windows
       is never what you meant.
 
+## Web UI (webui branch)
+
+79. **The web UI is optional and outside the core.**
+    - The server (`pycrossflow/web.py`) is imported only by `xflow web`. The core changed by
+      two small hooks: `cli.parser()` (so the UI parses commands exactly like the CLI) and
+      `Engine.action_deps`.
+    - The core is therefore ~2053 lines without `web.py`, against the ~2050 target.
+    - `web.py` uses the standard library only.
+80. **The built page is committed** into `pycrossflow/webui/` and shipped as package data, so
+    users need neither npm nor Node. `tests/test_web.py` checks that the build is complete.
+81. **Stack: Vite + Preact + TypeScript, and dagre for the layout.** The graph is hand-drawn
+    SVG, without a graph library: the page is about 96 KB of JavaScript, 33 KB gzipped. System
+    fonts only, because a local tool shouldn't depend on font CDNs.
+82. **What the graph shows.**
+    - Every stored artifact, re-planned dry at its recorded point. Planning decides fresh or
+      stale; if the flow no longer produces that id at that point, the artifact is an
+      *orphan*.
+    - Plus the points of watched requests: any `get` or `do` the UI planned or built. They
+      persist in `<store>/web.json` and are removed from the left pane.
+    - The whole parameter space is never enumerated.
+83. **One command path.** The composer, the command line and every button send an `xflow`
+    command line to `/api/command`; the server parses it with `cli.parser()`. `get --dry`
+    and `do --dry` add a watched request, and `get` also watches its request.
+84. **Jobs run in the server process.** Builds use a normal `Engine`, in a thread per job;
+    concurrent jobs share the store's locks like separate processes do.
+    - Live states come from the job's engine: `queued` until the out dir has a
+      `crossflow.log`, then `running`, then `built`.
+    - Failed and blocked marks stay until "Clear finished".
+    - Actions run in a job thread too (not the main thread), with
+      `<store>/work/<action>/action.log` as their job log, so `logged()` and `sh()` write
+      there. GUI tools still open on the server's display.
+85. **`show`, `ls` and `gc` capture the CLI's own text output** and show it as a finished job,
+    under a lock, because `redirect_stdout` is process-wide.
+86. **Polling, not push.** The page polls `/api/state` every 1.2 s while a job runs, every
+    10 s otherwise, and on refocus. Logs are tailed by byte offset. Each poll re-plans the
+    stored artifacts; a full matrix of about 200 nodes plans in well under a second.
+87. **Localhost by default.** The API can run any rule of the project. `--host` on another
+    address prints a warning, and there is no authentication.
+88. **`/api/reload` re-imports the project** (after editing it) and is refused while jobs run.
+89. **Point labels show only the keys that tell nodes of a kind apart**, by their last segment
+    (`bench=median`).
+90. **Layout and initial view.**
+    - The layout is left to right; a button switches to top-down.
+    - A graph too big to read when fitted starts at 85% scale, top left, and you pan from
+      there (on phones in particular).
+91. **The demo build** (`npm run build:demo`) answers from `demo/demo.json`, written by
+    `webui/scripts/snapshot.py`, and refuses commands. It exists so the UI can be looked at
+    without a server, for example on a phone. Paths under the project root are rewritten to
+    `~/<project>`.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).

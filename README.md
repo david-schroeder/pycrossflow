@@ -216,6 +216,33 @@ nodes = flow.plan(Cycles)                       # dry run: nodes with .status an
 
 That's the core. The patterns below are all built from rules and points.
 
+## Web UI (optional)
+
+```sh
+xflow web                         # http://127.0.0.1:8765/, localhost only (--host to change)
+```
+
+![The web UI on the cpu_sweep example: browse pane, artifact graph, jobs and output](docs/webui.png)
+
+`xflow web` serves a single page over the project, as an alternative to the terminal.
+
+- **The graph** shows every stored artifact plus whatever you plan or build from the page.
+  - Each node's edge colour gives its state: green fresh, amber stale, red failed, blue
+    running; dashed means missing.
+  - Hover a node (or tap it on a phone) to read its point and fields.
+- **Browse** (left) has search, status and kind filters, your watched requests, the selected
+  artifact's details (config reads, files, deps, store entry, Build/Rebuild) and the
+  project's declarations.
+- **Output** (right) lists the jobs (builds, actions, commands) with their output, and follows
+  the log of a running build.
+- **New request** and the **command line** under the graph take the same commands as `xflow`:
+  `get ... [--dry]`, `do ...`, `show`, `ls`, `gc`.
+
+Panes resize and collapse. On a phone they become tabs, and light and dark mode both work.
+The page is prebuilt into the package; its sources live in [webui/](webui/README.md) and
+need npm only to change it. The server is `pycrossflow/web.py`, standard library only, and
+lies outside the core's line budget.
+
 ## Patterns
 
 - **Capabilities.** Several rules can produce one kind, each selected with
@@ -279,6 +306,7 @@ xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one 
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh or stale
 xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
+xflow web [--host H] [--port P] [--open]   # the optional web UI
 ```
 
 Global option: `-f PATH` selects the project file. By default, `crossflow.py` is found by
