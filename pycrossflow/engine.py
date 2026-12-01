@@ -93,12 +93,14 @@ class LocalExecutor:
         self.caps, self.used = caps, dict.fromkeys(caps, 0)
         self.queue: list[tuple[Callable, dict[str, int], Future]] = []
         self.lock = threading.Lock()
+        self.warned: set[tuple[str, int]] = set()
 
     def submit(self, fn: Callable[[], Any], demand: dict[str, int]) -> Future:
         """Queue `fn` with resource `demand`; demands above capacity are clamped (job runs alone)."""
         d = {}
         for k, v in demand.items():
-            if v > self.caps[k]:
+            if v > self.caps[k] and (k, v) not in self.warned:
+                self.warned.add((k, v))
                 warn(f"demand {k}={v} exceeds capacity {self.caps[k]}; clamped, the job runs alone")
             d[k] = min(v, self.caps[k])
         fut: Future = Future()
