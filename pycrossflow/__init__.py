@@ -6,4 +6,5 @@ from .flow import Flow, load
 from .rules import Artifact, CommandFailed, Dep, Infeasible, NotApplicable, Outcome
 
 __all__ = ["Artifact", "Axis", "CommandFailed", "ConfigError", "Dep", "Flow", "FlowError", "Group",
-           "Infeasible", "NotApplicable", "Outcome", "Params", "Point", "job_log", "load", "logged", "sh", "__version__"]
+           "Infeasible", "NotApplicable", "Outcome", "Params", "Point", "job_log", "load", "logged",
+           "sh", "__version__"]

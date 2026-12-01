@@ -10,7 +10,7 @@ the build graph, and all sharing between points follows from the parameters each
 reads. A compiled benchmark that reads only `sw.*` is built once and shared by every CPU, cache size
 and target.
 
-- Python ≥ 3.11, standard library only. The core is about 1800 lines.
+- Python ≥ 3.11, standard library only. The core is about 2000 lines.
 - Everything is declared in Python classes, with types. Typos fail before anything runs.
 - Identity follows reads, so caching is exact. Rerunning expensive steps is a policy you
   control (`sticky`, `--stale`, `--force`).
@@ -23,8 +23,13 @@ The full specification is in [SPEC.md](SPEC.md). Judgment calls are recorded in
 
 ```sh
 pip install -e .          # installs the `xflow` command
-pip install -e .[test]    # plus pytest; run the tests with `pytest`
+pip install -e .[test]    # plus pytest and notcl; run the tests with `pytest`
 ```
+
+If you run Python from the directory that *contains* this checkout (so that `pycrossflow/`,
+the checkout, is in the working directory), a default editable install can import the checkout
+directory instead of the package. `pip install -e . --config-settings editable_mode=compat`
+avoids that.
 
 ## 5-minute tutorial
 
@@ -104,18 +109,18 @@ raises an error, which guarantees that the artifact's identity can't miss a valu
 
 ```
 $ xflow get cycles
-build elf 1455266a1725 Point()
-build cycles 52ca6c6de966 Point()
+build elf 07ae2475e10f Point()
+build cycles 27d193563bb3 Point()
 status  path
-built   .crossflow/store/52ca6c6de966bc574779/7497a6979e4da2a8d1c8
+built   .crossflow/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
 summary: 2 built
 
 $ xflow get cycles cpu=small,big sw.bench='*'
 cpu    sw.bench  status  path
-small  hello     fresh   .crossflow/store/52ca6c6de966bc574779/7497a6979e4da2a8d1c8
-small  sort      built   .crossflow/store/07dffa1e3292ab6ec809/d242014117d5b1927978
-big    hello     built   .crossflow/store/2e5cce0f738974a151b7/c8b1ce46d487e8d55e91
-big    sort      built   .crossflow/store/da318fdf5b23332f1178/ef5bb85b7aa08361eb88
+small  hello     fresh   .crossflow/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
+small  sort      built   .crossflow/store/e0ab9e120d516aaca119/01c0ddbfff56528f2575
+big    hello     built   .crossflow/store/c787eb57185b43e6497e/1187d3633ec3deea863b
+big    sort      built   .crossflow/store/3cc55610e4192846dcca/3e5abb2ec28ab4fbaa15
 summary: 4 built, 2 fresh
 ```
 
@@ -149,9 +154,9 @@ variants, type mismatches and fields that the selected variant doesn't have are 
 
 ```
 $ xflow show cycles cpu=big
-rule:   crossflow.simulate
-id:     2e5cce0f738974a151b7
-fp:     c8b1ce46d487e8d55e91
+rule:   simulate
+id:     c787eb57185b43e6497e
+fp:     1187d3633ec3deea863b
 status: fresh -> use
 reads:
   cpu.top = 'big_core'
@@ -159,14 +164,14 @@ reads:
 fields:
   cycles = 191
 deps:
-  elf 1455266a1725  fresh -> use
+  elf 07ae2475e10f  fresh -> use
 
 $ echo '// tweak' >> sw/hello.c
 $ xflow get cycles cpu=small,big sw.bench=hello --dry
 kind    id            status          point
-elf     1455266a1725  stale -> build  Point(cpu='small', sw.bench='hello')
-cycles  52ca6c6de966  stale -> build  Point(cpu='small', sw.bench='hello')
-cycles  2e5cce0f7389  stale -> build  Point(cpu='big', sw.bench='hello')
+elf     07ae2475e10f  stale -> build  Point(cpu='small', sw.bench='hello')
+cycles  27d193563bb3  stale -> build  Point(cpu='small', sw.bench='hello')
+cycles  c787eb57185b  stale -> build  Point(cpu='big', sw.bench='hello')
 ```
 
 An artifact has two hashes:
@@ -214,6 +219,29 @@ That's the core. The patterns below are all built from rules and points.
   raise `Infeasible(reason)`, which is cached like a result.
 - **Tool versions.** A params field, with a `@property` for the binary path. An upgrade then
   changes exactly the ids of the rules that read it.
+- **Interactive steps.** GUIs, programming a board or running software on it make no
+  artifact; they are *actions*. An action plans what it needs like a rule, and its `run(work)`
+  runs in the main thread once that is built:
+
+  ```python
+  @flow.action(when=Fpga)
+  def program(c):
+      bit = c.need(Bitstream)
+      def run(work):                      # empty <store>/work/program/, terminal attached
+          sh(["openFPGALoader", bit.bit])
+      return run
+  ```
+
+  `xflow do program` builds the bitstream if needed, then programs the board;
+  `xflow do program --dry` shows what it would build.
+- **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
+  `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
+  goes to the job's `crossflow.log`. List helpers and tool wrappers a rule calls in
+  `uses=[...]`, so editing them makes the rule stale.
+- **Several modules.** A project can be a package: `crossflow/__init__.py` declares the
+  parameter space and kinds, and modules beside it hold the rules and actions by area. They
+  are imported automatically. Rules are named after their function, so moving one between
+  modules keeps its artifacts.
 
 [examples/cpu_sweep](examples/cpu_sweep) is the spec's full example (§10). It covers CPUs ×
 caches × benchmarks × executors, FPGA implementation with a seed-closure loop, and an
@@ -232,8 +260,9 @@ xflow show cycles sw.bench=coremark
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
 xflow show KIND [ASSIGN ...]     # id, fp, status, reads, dep tree, artifact fields, paths
-xflow ls                         # groups/variants/fields, params/domains, kinds, rules, resources
-xflow gc                         # keep what `latest` entries reach; delete the rest and failed/
+xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one point
+xflow ls [--json]                # groups, params, kinds, rules and actions by module, resources
+xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
 ```
 
 Global option: `-f PATH` selects the project file. By default, `crossflow.py` is found by
@@ -242,8 +271,9 @@ walking up from the current directory.
 Exit codes:
 
 - 0: success, including results that are n/a or infeasible
-- 1: a build failed or was blocked
+- 1: a build failed or was blocked, or an action didn't run or raised
 - 2: a usage, configuration or project error (nothing was built)
+- 130: interrupted (Ctrl+C); unfinished builds are discarded on the next run
 
 Plan context `c`:
 
@@ -254,7 +284,7 @@ Plan context `c`:
 | `c.values(key)` | the domain of a key |
 | `c.need(Kind, overrides, optional=, **groups)` | declare a dep |
 | `c.value(...)` | declare a dep and block until it is built (dynamic dep) |
-| `c.files(*globs)` | declare source files |
+| `c.files(*globs, optional=False)` | declare source files |
 | `c.skip(reason)` | mark the request n/a |
 
 Store layout. The default location is `.crossflow/`; set `$CROSSFLOW_STORE` to share one
@@ -268,3 +298,11 @@ failed/<kind>-<id>-<ts>/
 ```
 
 Builds happen in place, because EDA tools embed absolute paths in their outputs.
+
+## Upgrading from 0.2
+
+Rules are now named after their function rather than `module.function`
+(`crossflow.syn` → `syn`), so each rule without an explicit `name=` gets a new id once.
+Existing store entries then show as missing, sticky ones included. To keep a rule's entries,
+give it `name="crossflow.<function>"`. Nothing else breaks: `flow.plan()` still returns a
+list of nodes, now with `.rows`.

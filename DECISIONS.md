@@ -211,14 +211,72 @@ but weren't built are listed under [Proposed](#proposed).
 63. **The stub tools** append one line per call to `$STUB_LOG` when it is set. The tests use
     that to count builds.
 
+## v0.3
+
+The v0.3 work follows `PLAN-v0.3.md`. Where these decisions change an earlier one, the
+earlier number is given.
+
+64. **The plan's open decisions were taken as recommended:**
+    - actions are in the core;
+    - the line budget was raised;
+    - `logged()` is the output fix, since notcl stays unchanged;
+    - rules are named after their function.
+65. **The line budget is ~2050, not the planned ~1970.** The core is 2035 lines. Actions took
+    ~110 lines instead of ~75, and none of the trims available (shared helpers here and there)
+    reached the budget without cutting error messages or readability.
+66. **`load()` evicts the modules the previous `load()` imported,** except those from the
+    Python installation (stdlib, site-packages). The plan said "every module under the
+    project root", but that would also evict a `.venv` inside the project, or pytest's
+    `conftest`. This rule also reloads helper packages outside the root, such as rvlab's
+    `tools/`. (Supersedes 51.)
+67. **Package projects.** In one directory, `crossflow.py` is checked before
+    `crossflow/__init__.py`. Walking up, the nearest project wins. The project root is the
+    directory containing the package. Submodules are imported with `pkgutil.walk_packages`,
+    in its order; import errors propagate.
+68. **Action names are the function's `__name__`,** not its qualname, because they are typed
+    on the command line. Actions and rules have separate names. In `flow.kind()`, a kind wins
+    over an action of the same name.
+69. **An action that doesn't run exits with 1.** Unlike `xflow get`, where n/a is data, an
+    n/a, infeasible or blocked action means the requested step didn't happen. An exception in
+    `run` propagates (Python traceback, exit code 1). (Extends 58.)
+70. **Actions take exactly one point,** and the error names the swept keys. `flow.do(dry=True)`
+    returns a `Plan` with empty `.rows`. If anything was planned, the build summary is printed
+    before `run` starts.
+71. **Actions get no `uses=` or `version`:** nothing about them is stored. `Rule` objects
+    are reused for them with `kind=None`.
+72. **`uses=` hashing.**
+    - Each object's source is parsed and dumped with `ast`. Modules count whole; functions
+      and classes lose their decorators.
+    - Comments and formatting don't count. A test of this edited a comment and correctly saw
+      no change.
+    - An object without readable source raises at registration, unless it is a function, in
+      which case its bytecode is hashed.
+    - `uses=` changes the fp only, never the id.
+73. **Results-only stdout covers** `get`, `show` and the build phase of `do`. An action's
+    `run` keeps the real stdout and terminal.
+74. **The failure tail is the last 20 lines** of `crossflow.log`, read after the traceback is
+    appended, so it usually ends with the exception.
+75. **`logged()` uses `sh -c 'exec "$@" >>log 2>&1'`.** That's POSIX-only, like the store's
+    `flock`. stdout and stderr both go to the log, and stdin is untouched.
+76. **`describe()` details.**
+    - Docstrings come from the class or function itself, not inherited.
+    - Callable `Axis` domains are evaluated.
+    - Variant values list the variant's own fields.
+    - `xflow ls` groups rules and actions by module, in order of first registration.
+77. **Ctrl+C during planning** (rather than building) can take until the planning threads
+    finish before the process exits, because the pool joins its threads. Interrupts while
+    building exit immediately.
+78. **notcl is a test-only dependency** (`pip install -e .[test]`). The notcl tests skip when
+    notcl or `tclsh` is missing.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).
 
 - **Persistent file-hash cache** across invocations, keyed by `(path, size, mtime_ns)`. §5.2
   allows it; it matters for large RTL trees.
-- **A way to echo command output to the terminal,** such as `xflow get -v` or
-  `sh(echo=True)`, and showing the tail of `crossflow.log` when a job fails.
+- **A way to stream command output to the terminal,** such as `xflow get -v`. Since v0.3,
+  failures show the log tail, and `tail -f` on `crossflow.log` follows a running job.
 - **Fail-fast mode** (`--no-keep-going`).
 - **Fair scheduling,** so that small jobs filling the queue can't starve a big one (today's
   backfill can).
@@ -228,4 +286,7 @@ These seem useful but were left out to stay minimal (§1.7).
 - **`xflow gc --dry`,** and age-based retention of stale entries.
 - **A warning for implied values that get skipped** because the explicit selection made
   them invalid (decision 10).
-- **A row/table helper in the Python API** that matches the CLI output.
+- **Actions over sweeps** (v0.3 actions take one point).
+- **Reusable library flows** shared between projects: these need namespacing of kind names and
+  config keys.
+- **A Sphinx directive** rendering `flow.describe()`, outside the core.
