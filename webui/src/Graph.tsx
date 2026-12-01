@@ -19,6 +19,7 @@ interface Props {
   onToggleDir: () => void
   detail: (id: string) => Promise<NodeDetail>
   empty: preact.ComponentChildren
+  tools?: preact.ComponentChildren
 }
 
 interface Box { x: number; y: number; w: number; h: number }
@@ -204,9 +205,10 @@ export function GraphPane(p: Props) {
       {p.nodes.length === 0 && <div class="empty">{p.empty}</div>}
       <div class="overlay toolbar" role="toolbar" aria-label="Graph view">
         <button title="Fit to view" onClick={fit}>Fit</button>
-        <button title="Zoom out" aria-label="Zoom out" onClick={() => zoomAt(1 / 1.25, wrap.current!.clientWidth / 2, wrap.current!.clientHeight / 2)}>−</button>
-        <button title="Zoom in" aria-label="Zoom in" onClick={() => zoomAt(1.25, wrap.current!.clientWidth / 2, wrap.current!.clientHeight / 2)}>+</button>
+        <button class="zoom" title="Zoom out" aria-label="Zoom out" onClick={() => zoomAt(1 / 1.25, wrap.current!.clientWidth / 2, wrap.current!.clientHeight / 2)}>−</button>
+        <button class="zoom" title="Zoom in" aria-label="Zoom in" onClick={() => zoomAt(1.25, wrap.current!.clientWidth / 2, wrap.current!.clientHeight / 2)}>+</button>
         <button title={p.dir === 'LR' ? 'Lay out top to bottom' : 'Lay out left to right'} onClick={p.onToggleDir}>{p.dir === 'LR' ? '→' : '↓'}</button>
+        {p.tools}
       </div>
       {pop && box && (
         <Popover node={pop} info={info?.id === pop.id ? info : null} label={p.labels.get(pop.id) ?? ''}

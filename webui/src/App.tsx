@@ -3,7 +3,8 @@ import { DEMO, api, type Describe, type NodeDetail, type State, type Status } fr
 import { CommandLine } from './CommandLine'
 import { Composer, type Prefill } from './Composer'
 import { GraphPane } from './Graph'
-import { LeftPane, type Filters } from './LeftPane'
+import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pointMatch, searchMatch, type Filters } from './FilterPanel'
+import { LeftPane } from './LeftPane'
 import { RightPane, type LogTarget } from './RightPane'
 import { STATUS, STATUS_ORDER, lineage, load, pointLabels, save, withDeps } from './util'
 
@@ -22,7 +23,6 @@ function useMedia(q: string): boolean {
   return m
 }
 
-const NO_FILTERS: Filters = { search: '', statuses: new Set(), kinds: new Set(), hide: false, lineage: false, request: null }
 
 export function App() {
   const [state, setState] = useState<State | null>(null)
@@ -36,6 +36,7 @@ export function App() {
   const [panes, setPanes] = useState<Panes>(() => load('panes', { left: 300, right: 360, leftOpen: true, rightOpen: true }))
   const [tab, setTab] = useState<Tab>('graph')
   const [composer, setComposer] = useState<Prefill | null>(null)
+  const [filterSheet, setFilterSheet] = useState(false)
   const [log, setLog] = useState<LogTarget | null>(null)
   const [toast, setToast] = useState<{ text: string; tone: string } | null>(null)
   const mobile = useMedia('(max-width: 820px)')
@@ -103,18 +104,19 @@ export function App() {
     if (req) { const keep = withDeps(nodes, req.nodes); ns = ns.filter((n) => keep.has(n.id)) }
     if (filters.statuses.size) ns = ns.filter((n) => filters.statuses.has(n.status))
     if (filters.kinds.size) ns = ns.filter((n) => filters.kinds.has(n.kind))
+    if (Object.keys(filters.point).length) ns = ns.filter((n) => pointMatch(n, filters))
     if (filters.lineage && selected && byId.has(selected)) { const lin = lineage(nodes, selected); ns = ns.filter((n) => lin.has(n.id)) }
     let dim: Set<string> | null = null
     const q = filters.search.trim().toLowerCase()
     if (q) {
-      const match = (n: typeof nodes[number]) => n.id.startsWith(q) || n.kind.toLowerCase().includes(q) ||
-        n.rule.toLowerCase().includes(q) || Object.entries(n.point).some(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`.toLowerCase().includes(q))
+      const match = (n: typeof nodes[number]) => searchMatch(n, q)
       if (filters.hide) ns = ns.filter(match)
       else dim = new Set(ns.filter((n) => !match(n)).map((n) => n.id))
     }
     return { nodes: ns, dim }
   }, [nodes, filters, selected, state?.requests])
   const labels = useMemo(() => pointLabels(view.nodes), [view.nodes])
+  const active = activeFilters(filters)
   const related = useMemo(() => (selected && byId.has(selected) && !filters.lineage ? lineage(view.nodes, selected) : null), [selected, view.nodes, filters.lineage])
   const fitKey = `${dir}|${view.nodes.map((n) => n.id).sort().join()}`
   const dependents = useMemo(() => (selected ? nodes.filter((n) => n.deps.includes(selected)) : []), [selected, nodes])
@@ -203,12 +205,19 @@ export function App() {
         <GraphPane nodes={view.nodes} labels={labels} selected={selected} dim={view.dim} related={related} dir={dir}
           fitKey={fitKey} canHover={canHover} onSelect={select} onDetails={() => setTab('browse')}
           onToggleDir={() => setDir(dir === 'LR' ? 'TB' : 'LR')} detail={getDetail}
+          tools={<>
+            <button class={`filter-btn${active ? ' on' : ''}`} title="Filter by status, kind, variant or param"
+              onClick={() => mobile ? setFilterSheet(true) : (setPanes((p) => ({ ...p, leftOpen: true })), setTimeout(() => searchRef.current?.focus()))}>
+              Filter{active ? ` · ${active}` : ''}
+            </button>
+            {active > 0 && <button aria-label="Clear filters" title="Clear filters" onClick={() => setFilters(clearFilters(filters))}>×</button>}
+          </>}
           empty={nodes.length === 0 ? (
             <>
               <strong>Nothing stored or requested yet.</strong>
               <p class="muted">Plan or build something with <button class="link" onClick={() => setComposer({})}>New request</button> or the command line below.</p>
             </>
-          ) : <><strong>No artifacts match the filters.</strong><p><button class="link" onClick={() => setFilters(NO_FILTERS)}>Clear filters</button></p></>} />
+          ) : <><strong>No artifacts match the filters.</strong><p><button class="link" onClick={() => setFilters(clearFilters(filters))}>Clear filters</button></p></>} />
       )}
       <button class="overlay new primary" onClick={() => setComposer({})} disabled={!describe}>+ New</button>
       <CommandLine onRun={runCommand} suggestions={suggestions} inputRef={cmdRef} />
@@ -275,6 +284,21 @@ export function App() {
         </nav>
       )}
 
+      {filterSheet && (
+        <div class="overlay sheet-wrap" onClick={(e) => e.target === e.currentTarget && setFilterSheet(false)}>
+          <div class="sheet" role="dialog" aria-label="Filters" onKeyDown={(e) => e.key === 'Escape' && setFilterSheet(false)}>
+            <div class="sheet-head">
+              <strong>Filters</strong>
+              <button class="mini" aria-label="Close" onClick={() => setFilterSheet(false)}>×</button>
+            </div>
+            <div class="sheet-body"><FilterPanel nodes={nodes} filters={filters} setFilters={setFilters} /></div>
+            <div class="sheet-foot">
+              <span class="muted">{view.nodes.length} of {nodes.length} artifacts</span>
+              <button class="primary" onClick={() => setFilterSheet(false)}>Show</button>
+            </div>
+          </div>
+        </div>
+      )}
       {composer && describe && <Composer d={describe} prefill={composer} onClose={() => setComposer(null)}
         onRun={async (line) => (await runCommand(line)) === null} />}
       {toast && <div class={`toast t-${toast.tone}`} role="status">{toast.text}</div>}

@@ -1,14 +1,6 @@
-import type { Describe, GNode, NodeDetail, State, Status } from './api'
-import { STATUS, STATUS_ORDER, assignments, commandFor, fmtValue } from './util'
-
-export interface Filters {
-  search: string
-  statuses: Set<Status>
-  kinds: Set<string>
-  hide: boolean
-  lineage: boolean
-  request: string | null
-}
+import type { Describe, GNode, NodeDetail, State } from './api'
+import { FilterPanel, type Filters } from './FilterPanel'
+import { STATUS, assignments, commandFor, fmtValue } from './util'
 
 interface Props {
   state: State
@@ -26,44 +18,13 @@ interface Props {
   searchRef: preact.RefObject<HTMLInputElement | null>
 }
 
-function toggle<T>(s: Set<T>, v: T): Set<T> {
-  const n = new Set(s)
-  n.has(v) ? n.delete(v) : n.add(v)
-  return n
-}
-
 export function LeftPane(p: Props) {
   const f = p.filters
   const set = (patch: Partial<Filters>) => p.setFilters({ ...f, ...patch })
-  const counts = new Map<string, number>()
-  for (const n of p.state.nodes) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1)
-  const statusCounts = new Map<Status, number>()
-  for (const n of p.state.nodes) statusCounts.set(n.status, (statusCounts.get(n.status) ?? 0) + 1)
   return (
     <div class="pane-body">
       <section class="block">
-        <input ref={p.searchRef} id="search" type="search" placeholder="Search kind, value or id  ( / )" value={f.search}
-          onInput={(e) => set({ search: (e.target as HTMLInputElement).value })} aria-label="Search the graph" />
-        <div class="chips" aria-label="Status filter">
-          {STATUS_ORDER.filter((s) => statusCounts.has(s)).map((s) => (
-            <button class={`chip t-${STATUS[s].tone}${f.statuses.has(s) ? ' on' : ''}`} aria-pressed={f.statuses.has(s)}
-              title={STATUS[s].hint} onClick={() => set({ statuses: toggle(f.statuses, s) })}>
-              <i class="dot" />{s} <span class="n">{statusCounts.get(s)}</span>
-            </button>
-          ))}
-        </div>
-        <div class="chips" aria-label="Kind filter">
-          {[...counts.entries()].sort().map(([k, c]) => (
-            <button class={`chip${f.kinds.has(k) ? ' on' : ''}`} aria-pressed={f.kinds.has(k)} onClick={() => set({ kinds: toggle(f.kinds, k) })}>
-              {k} <span class="n">{c}</span>
-            </button>
-          ))}
-        </div>
-        <label class="check"><input type="checkbox" checked={f.hide} onChange={() => set({ hide: !f.hide })} /> hide what the search doesn't match</label>
-        <label class="check"><input type="checkbox" checked={f.lineage} onChange={() => set({ lineage: !f.lineage })} /> only the selection's lineage</label>
-        {(f.search || f.statuses.size || f.kinds.size || f.request || f.lineage) ? (
-          <button class="link" onClick={() => p.setFilters({ search: '', statuses: new Set(), kinds: new Set(), hide: f.hide, lineage: false, request: null })}>Clear filters</button>
-        ) : null}
+        <FilterPanel nodes={p.state.nodes} filters={f} setFilters={p.setFilters} searchRef={p.searchRef} />
       </section>
 
       <details class="block" open>

@@ -17,6 +17,7 @@ export interface GNode {
   rule: string
   sticky?: boolean
   stored: boolean
+  uses?: Record<string, unknown[]>   // config the artifact depends on, through its deps
 }
 
 export interface Request {
