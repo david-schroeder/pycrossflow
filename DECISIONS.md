@@ -387,6 +387,20 @@ earlier number is given.
     `webui/scripts/snapshot.py`, and refuses commands. It exists so the UI can be looked at
     without a server, for example on a phone. Paths under the project root are rewritten to
     `~/<project>`.
+92. **Filtering by variant and param uses what an artifact depends on, not its point.**
+    - A point holds only what was asked for, so a default (`cpu` unset) or a dep's config
+      would be invisible to a point filter.
+    - `uses` takes each node's reads, adds the variant of every group whose fields it read and
+      of every `when` its rule matched, and unions them over its deps. An elf compiled for a
+      bench doesn't depend on the CPU; its cycle count does.
+93. **Keys an artifact doesn't use pass a filter by default.** `cpu=picorv32` keeps the shared
+    software build in view, so the lineage of the filtered results stays whole. A checkbox
+    makes the filter strict.
+94. **The filter lists only keys that tell artifacts apart.** Keys with one value, and group
+    fields that only mirror the variant (`cpu.xlen` when every variant has one value), hide
+    behind "Show all N keys". Point labels use the same rule, and now read from `uses` too.
+95. **On a phone the filters live in a sheet** opened from the Graph tab's Filter button, with
+    a live count, rather than on the Browse tab, so filtering doesn't hide the graph.
 
 ## Proposed
 
