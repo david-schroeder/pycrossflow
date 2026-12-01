@@ -18,5 +18,8 @@ xflow = "pycrossflow.cli:main"
 [tool.setuptools]
 packages = ["pycrossflow"]
 
+[tool.setuptools.package-data]
+pycrossflow = ["webui/*.html", "webui/assets/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

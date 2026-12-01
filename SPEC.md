@@ -624,6 +624,15 @@ Acceptance:
 ## 13. Quality bar
 Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throughout, and docstrings on every public class and function. The core stays at ≤ ~2050 lines, excluding tests and examples. When in doubt, leave it out and note it in DECISIONS.md.
 
+## 15. Optional web UI
+`xflow web [--host 127.0.0.1] [--port 8765] [--open]` serves a single-page UI and a JSON API for the project (`pycrossflow/web.py`, standard library only, loaded only by this command; it is not part of the core or its line budget).
+- **Graph.** Every stored artifact (its `latest` entry), re-planned dry so it shows as fresh or stale, plus the points of *watched requests*. An artifact that is stored but no longer produced at its point shows as `orphan`.
+  - A watched request is a `get ...` or `do ...` line planned or started from the UI. Watched requests are kept in `<store>/web.json`.
+  - While a job runs, its artifacts show as `queued`, `running` or `built`; failures stay marked until the job is cleared.
+- **Commands.** The UI sends `xflow` command lines, parsed by the CLI's own parser: `get` and `do` run as background jobs in the server process (`--dry` only adds a watched request); `show`, `ls` and `gc` return their text output as a finished job. An action's `logged()`/`sh()` output goes to `<store>/work/<action>/action.log`.
+- **API.** `GET /api/describe`, `/api/state`, `/api/node?id=`, `/api/log?id=|job=&offset=`; `POST /api/command {line}`, `/api/unwatch {line}`, `/api/clear`, `/api/reload`.
+- The page is built from `webui/` (npm) into `pycrossflow/webui/` and committed, so installing pycrossflow needs no npm. The server listens on localhost by default, because the API can run any rule of the project.
+
 ## 14. Changes in v0.3
 v0.3 addresses what porting the RISC-V Lab flow to v0.2 exposed (`PLAN-v0.3.md`):
 
