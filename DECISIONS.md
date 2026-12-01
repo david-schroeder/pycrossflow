@@ -358,7 +358,13 @@ earlier number is given.
     makes the filter strict.
 94. **The filter lists only keys that tell artifacts apart.** Keys with one value, and group
     fields that only mirror the variant (`cpu.xlen` when every variant has one value), hide
-    behind "Show all N keys". Point labels use the same rule, and now read from `uses` too.
+    behind "Show all N keys".
+    - Point labels read from `uses` too. Per kind, keys are picked greedily by how many pairs of
+      nodes they tell apart, counting only pairs that both use the key: an `iss` node lacking
+      `cpu.icache` isn't thereby told apart from a Verilator one, so it gets `exec=iss`.
+    - Each node then keeps only the keys it needs, fields dropped before variants, in the order
+      picked, so the most telling value comes first and survives truncation:
+      `bench=median icache=4096` next to `bench=median cpu=picorv32`.
 95. **On a phone the filters live in a sheet** opened from the Graph tab's Filter button, with
     a live count, rather than on the Browse tab, so filtering doesn't hide the graph.
 
