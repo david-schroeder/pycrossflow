@@ -219,7 +219,7 @@ That's the core. The patterns below are all built from rules and points.
 xflow web                         # http://127.0.0.1:8765/, localhost only (--host to change)
 ```
 
-![The web UI on the cpu_sweep example: browse pane, artifact graph, jobs and output](docs/webui.png)
+![The web UI on the cpu_sweep example, filtered to cpu=picorv32: browse pane, artifact graph, jobs and output](docs/webui.png)
 
 `xflow web` serves a single page over the project, as an alternative to the terminal.
 
