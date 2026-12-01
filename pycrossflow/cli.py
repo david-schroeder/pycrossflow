@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -79,6 +80,20 @@ def _status(node: Node | None, res: Any, dry: bool) -> str:
     return f"{node.status} -> {node.action}" if dry else node.final()
 
 
+@contextlib.contextmanager
+def _results_only_on_stdout() -> Any:
+    """While jobs run, send whatever writes to file descriptor 1 (tools, notcl) to stderr."""
+    sys.stdout.flush()
+    saved = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
+
 def _table(rows: list[list[str]]) -> str:
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
@@ -90,7 +105,8 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
     points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
     force = [k for k in (a.force or "").split(",") if k]
     eng = Engine(flow, stale=a.stale, force=force, jobs=a.jobs, dry=a.dry)
-    rows = eng.run(kind, points)
+    with _results_only_on_stdout():
+        rows = eng.run(kind, points)
     if a.dry:
         print(_table([["kind", "id", "status", "point"]] + [
             [n.kind._xf_kind, n.id[:12], _status(n, n.result, True), str(n.point)] for n in eng.graph()]))
@@ -136,7 +152,9 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow show`: id, fp, status, reads, dep tree, fields and paths, without building."""
     kind = flow.kind(a.kind)
     points, _ = flow.expand(parse_assignments(flow.schema(), a.assign))
-    for p, n, r in Engine(flow, dry=True).run(kind, points):
+    with _results_only_on_stdout():
+        rows = Engine(flow, dry=True).run(kind, points)
+    for p, n, r in rows:
         print(f"point:  {p}")
         if n is None:
             print(f"status: {r.status}: {r.reason}\n")
@@ -225,6 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("interrupted; unfinished builds are discarded on the next run", file=sys.stderr)
+        return 130
     finally:
         os.chdir(_CWD)
 

@@ -48,6 +48,21 @@ def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None
     return p.stdout if capture else None
 
 
+def job_log() -> Path | None:
+    """The current job's crossflow.log, or None outside a job."""
+    return _log.get()
+
+
+def logged(cmd: Iterable[str | os.PathLike]) -> list[str]:
+    """Wrap a command line so that, inside a job, its stdout and stderr go to the job's log.
+
+    For launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. Outside a job
+    the command is returned unchanged.
+    """
+    args, logp = [os.fspath(a) for a in cmd], _log.get()
+    return ["sh", "-c", 'f=$1; shift; exec "$@" >>"$f" 2>&1', "sh", str(logp), *args] if logp else args
+
+
 def file_hash(p: Path) -> str:
     """Content hash of a file, cached by (path, size, mtime_ns)."""
     st = p.stat()
@@ -321,8 +336,9 @@ class Engine:
                 except Exception as e:
                     with open(out / "crossflow.log", "a") as f:
                         f.write(traceback.format_exc())
+                    tail = (out / "crossflow.log").read_text(errors="replace").splitlines()[-20:]
                     dest = self.store.fail(node, out)
-                    say(f"FAILED {node.name}: {e} (see {dest})")
+                    say(f"FAILED {node.name}: {e} (see {dest})" + "".join(f"\n  | {t}" for t in tail))
                     return Outcome("failed", f"{type(e).__name__}: {e} (see {dest})")
                 finally:
                     _log.reset(token)

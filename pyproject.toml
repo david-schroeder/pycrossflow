@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest"]
+test = ["pytest", "notcl"]
 
 [project.scripts]
 xflow = "pycrossflow.cli:main"
