@@ -1,0 +1,166 @@
+// Types of the JSON API served by pycrossflow.web, and a small client for it.
+// In demo mode (`vite build --mode demo`) the client answers from a bundled snapshot
+// (demo.json) and refuses commands.
+
+export type Status =
+  | 'fresh' | 'built' | 'stale' | 'missing' | 'queued' | 'running'
+  | 'failed' | 'blocked' | 'infeasible' | 'pending' | 'orphan'
+
+export interface GNode {
+  id: string
+  kind: string
+  point: Record<string, unknown>
+  status: Status
+  action: string | null
+  reason: string
+  deps: string[]
+  rule: string
+  sticky?: boolean
+  stored: boolean
+}
+
+export interface Request {
+  line: string
+  nodes: string[]
+  outcomes: Record<string, number>
+  reason?: string
+  error: string
+}
+
+export interface Job {
+  n: number
+  line: string
+  status: 'running' | 'done' | 'failed'
+  started: number
+  ended: number | null
+  output: string
+  error: string
+  counts: Record<string, number>
+  log: boolean
+}
+
+export interface State {
+  project: { root: string; name: string; store: string }
+  nodes: GNode[]
+  requests: Request[]
+  jobs: Job[]
+  busy: boolean
+}
+
+export interface RuleInfo {
+  name: string
+  module: string
+  doc: string
+  when: string[]
+  kind?: string
+  sticky?: boolean
+  resources?: Record<string, number>
+}
+
+export interface Describe {
+  groups: Record<string, {
+    doc: string
+    default: string | null
+    fields: Record<string, string>
+    variants: Record<string, { doc: string; values: Record<string, unknown> }>
+  }>
+  params: Record<string, {
+    doc: string
+    fields: Record<string, { type: string; default: unknown; domain?: unknown[] }>
+  }>
+  derived: string[]
+  kinds: Record<string, { doc: string; fields: Record<string, string> }>
+  rules: RuleInfo[]
+  actions: RuleInfo[]
+  resources: Record<string, number>
+}
+
+export interface NodeDetail {
+  id: string
+  kind: string
+  rule: string | null
+  fp: string | null
+  entry: string | null
+  entries: string[]
+  latest: string | null
+  out: string | null
+  point: Record<string, unknown>
+  reads: Record<string, unknown>
+  globs: string[]
+  files: Record<string, string>
+  deps: { id: string; kind: string }[]
+  built: { start?: number; seconds?: number; host?: string }
+  fields: Record<string, unknown> | null
+  infeasible: string | null
+  log: boolean
+}
+
+export interface LogChunk {
+  text: string
+  offset: number
+  size: number
+  path: string | null
+  running: boolean
+}
+
+export const DEMO = import.meta.env.MODE === 'demo'
+
+interface DemoData {
+  describe: Describe
+  state: State
+  nodes: Record<string, NodeDetail>
+  logs: Record<string, string>
+  jobLogs: Record<string, string>
+}
+
+let demoData: Promise<DemoData> | null = null
+
+async function demoGet(path: string): Promise<unknown> {
+  demoData ??= fetch('demo.json').then((r) => r.json())
+  const d = await demoData
+  const u = new URL(path, 'http://x/')
+  const q = (k: string) => u.searchParams.get(k) ?? ''
+  switch (u.pathname) {
+    case '/api/describe': return d.describe
+    case '/api/state': return d.state
+    case '/api/node':
+      if (!d.nodes[q('id')]) throw new Error('not in the demo snapshot')
+      return d.nodes[q('id')]
+    case '/api/log': {
+      const text = q('job') ? d.jobLogs[q('job')] ?? '' : d.logs[q('id')] ?? ''
+      const offset = Number(q('offset')) || 0
+      return { text: text.slice(offset), offset: text.length, size: text.length, path: 'demo', running: false }
+    }
+  }
+  throw new Error(`no demo data for ${u.pathname}`)
+}
+
+async function get<T>(path: string): Promise<T> {
+  if (DEMO) return (await demoGet(path)) as T
+  const r = await fetch(path)
+  const body = await r.json().catch(() => ({ error: r.statusText }))
+  if (!r.ok) throw new Error(body.error ?? r.statusText)
+  return body as T
+}
+
+async function post<T>(path: string, body: unknown = {}): Promise<T> {
+  if (DEMO) throw new Error('This is a read-only demo snapshot: run `xflow web` in a project to use commands.')
+  const r = await fetch(path, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })
+  const res = await r.json().catch(() => ({ error: r.statusText }))
+  if (!r.ok) throw new Error(res.error ?? r.statusText)
+  return res as T
+}
+
+export const api = {
+  describe: () => get<Describe>('api/describe'),
+  state: () => get<State>('api/state'),
+  node: (id: string) => get<NodeDetail>(`api/node?id=${encodeURIComponent(id)}`),
+  log: (target: { id?: string; job?: number }, offset: number) =>
+    get<LogChunk>(target.job !== undefined
+      ? `api/log?job=${target.job}&offset=${offset}`
+      : `api/log?id=${encodeURIComponent(target.id ?? '')}&offset=${offset}`),
+  command: (line: string) => post<{ job?: number; watched?: boolean }>('api/command', { line }),
+  unwatch: (line: string) => post('api/unwatch', { line }),
+  clear: () => post('api/clear'),
+  reload: () => post('api/reload'),
+}
