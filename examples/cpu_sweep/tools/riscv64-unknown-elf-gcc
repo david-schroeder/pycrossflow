@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Stub compiler: writes a fake ELF describing its inputs."""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _stub import log_call
+
+log_call("gcc")
+args = sys.argv[1:]
+out = args[args.index("-o") + 1]
+srcs = [a for a in args if a.endswith(".c")]
+march = next(a.split("=", 1)[1] for a in args if a.startswith("-march="))
+with open(out, "w") as f:
+    json.dump({"march": march, "srcs": [os.path.basename(s) for s in srcs],
+               "size": sum(os.path.getsize(s) for s in srcs)}, f)

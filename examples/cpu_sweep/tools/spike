@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Stub ISS: prints a cycle count for an ELF (independent of the CPU and cache)."""
+import json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _stub import log_call
+
+log_call("spike")
+elf = sys.argv[-1]
+print(f"spike: {sys.argv[1]} cycles={json.load(open(elf))['size'] * 7}")

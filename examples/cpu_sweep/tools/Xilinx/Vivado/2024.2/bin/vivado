@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+"""Stub Vivado: writes top.bit and wns.txt; timing is met from seed 2 on (seed 1 with Explore)."""
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../.."))
+from _stub import log_call
+
+log_call("vivado")
+args = sys.argv[1:]
+part, directive, seed, *files = args[args.index("-tclargs") + 1:]
+wns = -0.2 + 0.1 * int(seed) + (0.1 if directive == "Explore" else 0.0)
+open("top.bit", "w").write(f"bitstream for {part}, seed {seed}, {len(files)} files\n")
+open("wns.txt", "w").write(f"{wns:.3f}\n")

@@ -1,0 +1,227 @@
+"""M5: assignment parsing, CLI commands and the Python API, end to end on the example."""
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+import pycrossflow
+from pycrossflow import Axis, ConfigError, Flow, Group, Params
+from pycrossflow.cli import main, parse_assignments
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/cpu_sweep"
+FIRST = ["get", "cycles", "cpu=turvo32,picorv32", "cpu.icache=1024,4096", "sw.bench=*",
+         "exec=verilator,iss"]
+
+
+# ---- parsing ---------------------------------------------------------------------
+
+@pytest.fixture
+def schema():
+    flow = Flow()
+
+    @flow.config
+    class Cpu(Group):
+        icache: int = 4096
+
+    class T(Cpu, default=True):
+        pass
+
+    class P(Cpu, name="pico"):
+        pass
+
+    @flow.config
+    class Opt(Params):
+        name: str = "x"
+        ratio: float = 1.0
+        on: bool = False
+        tags: list[str] = []
+        env: dict[str, int] = {}
+        limit: int | None = None
+        level: int = Axis(1, [1, 2, 3])
+
+        @property
+        def label(self) -> str:
+            return self.name
+
+    return flow.schema()
+
+
+def test_parse_scalars_and_sweeps(schema):
+    spec = parse_assignments(schema, ["cpu=t,pico", "cpu.icache=1024,2048", "opt.name=a b",
+                                      "opt.ratio=0.5", "opt.on=yes", "opt.limit=7"])
+    assert spec == {"cpu": ["t", "pico"], "cpu.icache": [1024, 2048], "opt.name": ["a b"],
+                    "opt.ratio": [0.5], "opt.on": [True], "opt.limit": [7]}
+    assert parse_assignments(schema, ["opt.name=a,b"]) == {"opt.name": ["a", "b"]}
+    assert parse_assignments(schema, ["opt.on=0,true"]) == {"opt.on": [False, True]}
+
+
+def test_parse_containers_never_split(schema):
+    spec = parse_assignments(schema, ['opt.tags=["a,b","c"]', 'opt.env={"A":1,"B":2}'])
+    assert spec == {"opt.tags": ["a,b", "c"], "opt.env": {"A": 1, "B": 2}}
+
+
+def test_parse_star_and_literal(schema):
+    assert parse_assignments(schema, ["cpu=*", "opt.level=*"]) == {"cpu": "*", "opt.level": "*"}
+    spec = parse_assignments(schema, ['opt.name:="a,b"', "opt.limit:=null", "opt.level:=2",
+                                      'opt.tags:=["x"]'])
+    assert spec == {"opt.name": ["a,b"], "opt.limit": [None], "opt.level": [2], "opt.tags": ["x"]}
+
+
+def test_parse_errors(schema):
+    with pytest.raises(ConfigError, match="cpu.icache: cannot parse 'big' as int"):
+        parse_assignments(schema, ["cpu.icache=big"])
+    with pytest.raises(ConfigError, match="opt.on: cannot parse 'maybe' as bool"):
+        parse_assignments(schema, ["opt.on=maybe"])
+    with pytest.raises(ConfigError, match="opt.tags: cannot parse"):
+        parse_assignments(schema, ["opt.tags=a,b"])
+    with pytest.raises(ConfigError, match=r"unknown key 'cpu.icahce' \(did you mean 'cpu.icache'\?\)"):
+        parse_assignments(schema, ["cpu.icahce=2048"])
+    with pytest.raises(ConfigError, match="derived value"):
+        parse_assignments(schema, ["opt.label=x"])
+    with pytest.raises(ConfigError, match="expected KEY=VALUE"):
+        parse_assignments(schema, ["cpu"])
+    with pytest.raises(ConfigError, match="assigned twice"):
+        parse_assignments(schema, ["cpu=t", "cpu=pico"])
+    with pytest.raises(ConfigError, match="invalid JSON"):
+        parse_assignments(schema, ["opt.level:=[1"])
+
+
+def test_expand_cartesian_and_validates_every_point(schema):
+    flow = Flow()
+    flow._schema = schema
+    pts, swept = flow.expand(parse_assignments(schema, ["cpu=*", "opt.level=1,2", "opt.name=z"]))
+    assert len(pts) == 4 and swept == ["cpu", "opt.level"]
+    with pytest.raises(ConfigError, match="opt.level must be int"):
+        flow.expand({"opt.level": [1, "two"]})
+    with pytest.raises(ConfigError, match="has no domain"):
+        flow.expand({"opt.name": "*"})
+
+
+# ---- end to end on the example ------------------------------------------------------
+
+@pytest.fixture
+def example(tmp_path, monkeypatch):
+    d = tmp_path / "cpu_sweep"
+    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
+    monkeypatch.chdir(d)
+    log = tmp_path / "stub.log"
+    monkeypatch.setenv("STUB_LOG", str(log))
+    calls = lambda tool: sum(1 for l in log.read_text().splitlines() if l.startswith(tool)) \
+        if log.exists() else 0
+    return d, calls, log
+
+
+def test_first_command_end_to_end(example, capsys):
+    d, calls, log = example
+    assert main(FIRST) == 0
+    out, err = capsys.readouterr()
+    rows = out.strip().splitlines()
+    assert rows[0].split() == ["cpu", "cpu.icache", "sw.bench", "exec", "status", "path"]
+    assert len(rows) == 1 + 2 * 2 * 3 * 2 and all(" built " in r for r in rows[1:])
+    assert calls("gcc") == 3            # each Elf once per benchmark
+    assert calls("verilator") == 4      # one Verilator Simulator per (cpu, icache)
+    assert calls("spike") == 3          # iss Cycles shared by every cpu/icache row
+    assert "summary: 27 built" in err
+    log.unlink()
+    assert main(FIRST) == 0             # second invocation does no work
+    out, err = capsys.readouterr()
+    assert not log.exists() and "summary: 0 built, 27 fresh" in err
+    assert all(" fresh " in r for r in out.strip().splitlines()[1:])
+
+
+def test_typo_fails_before_any_build(example, capsys):
+    d, calls, log = example
+    assert main(["get", "cycles", "cpu.icahce=2048"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown key 'cpu.icahce'" in err and "did you mean 'cpu.icache'" in err
+    assert not (d / ".crossflow").exists() and not log.exists()
+    assert main(["get", "cylces"]) == 2
+    assert "did you mean 'cycles'" in capsys.readouterr().err
+    assert main(["get", "cycles", "target=sky130", "target.part=x"]) == 2
+    assert "not a field of variant 'sky130'" in capsys.readouterr().err
+
+
+def test_sweep_with_one_bad_point_fails_up_front(example, capsys):
+    d, calls, log = example
+    assert main(["get", "cycles", "target=nexys_video,sky130", "target.part=xc7"]) == 2
+    assert "'target.part' is not a field of variant 'sky130'" in capsys.readouterr().err
+    assert not log.exists()
+
+
+def test_dry_json_link_show_ls_gc(example, capsys):
+    d, calls, log = example
+    assert main(["get", "cycles", "sw.bench=coremark,median", "--dry"]) == 0
+    out = capsys.readouterr().out
+    assert "missing -> build" in out and "elf" in out and not log.exists()
+    assert main(["get", "cycles", "sw.bench=coremark,median", "--json", "--link", "res"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["status"] for r in rows] == ["built", "built"] and rows[0]["fields"]["cycles"] > 0
+    assert (d / "res/sw.bench=coremark").resolve() == Path(rows[0]["path"])
+    assert main(["show", "cycles", "sw.bench=coremark"]) == 0
+    out = capsys.readouterr().out
+    assert "status: fresh -> use" in out and "cycles = " in out and "elf " in out and "filelist" in out
+    assert main(["ls"]) == 0
+    out = capsys.readouterr().out
+    assert "picorv32" in out and "sw.bench: str = 'coremark'  domain: ['coremark', 'dhrystone', 'median']" in out
+    assert main(["gc"]) == 0
+    assert "gc: kept" in capsys.readouterr().out
+
+
+def test_link_with_slash_and_no_swept_keys(example, capsys):
+    d, calls, log = example
+    assert main(["get", "icache_sweep", "sweep.icache=[1024,2048]", "--link", "results"]) == 0
+    assert (d / "results/icache_sweep/sweep.csv").read_text().startswith("icache,bench,cycles\n1024,")
+    assert main(["get", "elf", "sw.flags=-O2,-O3 -g/x", "--link", "results"]) == 0
+    assert sorted(p.name for p in (d / "results").iterdir()) == \
+        ["icache_sweep", "sw.flags=-O2", "sw.flags=-O3 -g_x"]
+
+
+def test_closure_and_na_rows(example, capsys):
+    d, calls, log = example
+    assert main(["get", "closed_bitstream", "target=nexys_video,sky130", "impl.directive=Explore"]) == 0
+    out = capsys.readouterr().out
+    assert "n/a" in out and "built" in out
+    assert calls("vivado") == 2         # seeds 0 and 1 (timing met with Explore at seed 1)
+    assert main(["get", "closed_bitstream", "--force", "bitstrem"]) == 2
+    assert "did you mean 'bitstream'" in capsys.readouterr().err
+
+
+def test_force_and_stale_flags(example, capsys):
+    d, calls, log = example
+    assert main(["get", "bitstream"]) == 0
+    (d / "rtl/turvo32/alu.sv").write_text("module turvo32_alu; wire w; endmodule\n")
+    assert main(["get", "bitstream"]) == 0
+    out, err = capsys.readouterr()
+    assert calls("vivado") == 1 and "reusing stale bitstream" in err and "reused" in out
+    assert main(["get", "bitstream", "--stale", "rebuild"]) == 0
+    assert calls("vivado") == 2
+    assert main(["get", "bitstream", "--force", "bitstream", "-j", "2"]) == 0
+    assert calls("vivado") == 3
+
+
+def test_failure_exit_code(example, capsys):
+    d, calls, log = example
+    (d / "tools/spike").write_text("#!/bin/sh\nexit 1\n")
+    assert main(["get", "cycles", "exec=iss"]) == 1
+    err = capsys.readouterr().err
+    assert "failed" in err and (d / ".crossflow/failed").exists()
+
+
+def test_python_api(example):
+    d, calls, log = example
+    flow = pycrossflow.load()
+    ns = __import__("crossflow")
+    r = flow.get(ns.Cycles, {"cpu": ns.PicoRV32, "sw.bench": "coremark"})
+    assert isinstance(r, ns.Cycles) and r.cycles > 0
+    rows = flow.sweep(ns.Cycles, {"sw.bench": "*", "cpu.icache": [1024, 2048]})
+    assert len(rows) == 6 and all(isinstance(x, ns.Cycles) for _, x in rows)
+    assert rows[0][0].sets == {"cpu.icache": 1024, "sw.bench": "coremark"}
+    nodes = flow.plan("cycles", {"sw.bench": "median"})
+    assert {n.kind._xf_kind for n in nodes} == {"filelist", "elf", "simulator", "cycles"}
+    assert {n.status for n in nodes} == {"missing", "fresh"} and calls("gcc") == 3
+    (_, o), = flow.sweep("closed_bitstream", {"target": "sky130"})
+    assert o.status == "n/a" and "when=Fpga" in o.reason
+    with pytest.raises(pycrossflow.NotApplicable):
+        flow.get("closed_bitstream", {"target": "sky130"})
+    assert pycrossflow.load(d / "crossflow.py").root == d

@@ -27,9 +27,14 @@ class ConfigError(FlowError):
     """Invalid configuration: a declaration, key, variant name or value."""
 
 
+_say_lock = threading.Lock()
+
+
 def say(msg: str) -> None:
-    """Print a progress message to stderr."""
-    print(msg, file=sys.stderr, flush=True)
+    """Print a progress message to stderr (one write per line, safe across threads)."""
+    with _say_lock:
+        sys.stderr.write(msg + "\n")
+        sys.stderr.flush()
 
 
 def warn(msg: str) -> None:
@@ -101,7 +106,7 @@ def tname(tp: Any) -> str:
     """Readable name of a type annotation."""
     if isinstance(tp, type) and typing.get_origin(tp) is None:
         return tp.__name__
-    return str(tp).replace("typing.", "").replace("pathlib.", "")
+    return re.sub(r"\b(?:\w+\.)+(\w+)", r"\1", str(tp))
 
 
 def is_container(tp: Any) -> bool:

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Stub Verilator: writes an executable model V<top> that prints a cycle count."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _stub import log_call
+
+log_call("verilator")
+args = sys.argv[1:]
+top = args[args.index("--top-module") + 1]
+mdir = args[args.index("-Mdir") + 1]
+icache = next((int(a.split("=")[1]) for a in args if a.startswith("-DICACHE_BYTES=")), 0)
+model = os.path.join(mdir, f"V{top}")
+with open(model, "w") as f:
+    f.write(f"""#!{sys.executable}
+import json, sys
+elf = next(a[5:] for a in sys.argv[1:] if a.startswith("+elf="))
+size = json.load(open(elf))["size"]
+penalty = 4096 * 4 // ({icache} + 1024)
+print("model {top}: running", elf)
+print(f"done cycles={{size * (10 + penalty) + {len(top)}}}")
+""")
+os.chmod(model, 0o755)
