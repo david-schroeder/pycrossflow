@@ -115,7 +115,7 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
                     link.unlink()
                 link.symlink_to(r.out)
     bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")]
-    bad_rows = [r for _, n, r in rows if n is None and r.status == "failed"]
+    bad_rows = [r for _, n, r in rows if n is None and r.status in ("failed", "blocked")]
     if not a.dry:
         counts = {s: sum(n.final() == s for n in eng.graph())
                   for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}

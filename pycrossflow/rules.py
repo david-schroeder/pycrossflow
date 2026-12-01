@@ -39,6 +39,14 @@ class CommandFailed(FlowError):
     """A command run with `sh()` exited with a nonzero status."""
 
 
+class Blocked(FlowError):
+    """A dependency failed, so this request can't proceed."""
+
+
+class Pending(FlowError):
+    """Dry run: a dynamic dependency would have to be built first."""
+
+
 class Outcome:
     """A request that produced no artifact: `.status` (n/a, infeasible, failed, blocked, pending)
     and `.reason`."""
@@ -206,12 +214,17 @@ class Ctx(TrackedView):
         """Declare a dep on `kind` at this point plus overrides; returns a `Dep` typed as `kind`."""
         self._guard("c.need()")
         point = self._cfg.schema.point({**(overrides or {}), **groups}, base=self._point)
+        name = getattr(kind, "_xf_kind", kind)
         try:
             node = self._engine.plan(kind, point)
         except NotApplicable as e:
             if optional:
                 return None  # type: ignore[return-value]
-            raise NotApplicable(f"needs {getattr(kind, '_xf_kind', kind)}: {e.reason}") from None
+            raise NotApplicable(f"needs {name}: {e.reason}") from None
+        except (Infeasible, Blocked, Pending):
+            raise
+        except Exception as e:
+            raise Blocked(f"needs {name}, whose plan failed: {type(e).__name__}: {e}") from e
         self.deps.append(node)
         return Dep(node)  # type: ignore[return-value]
 

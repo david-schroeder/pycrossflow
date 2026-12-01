@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .config import FlowError, H, Point, say, suggest, warn
-from .rules import Artifact, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome
+from .rules import Artifact, Blocked, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome, Pending
 from .store import Store
 
 _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
@@ -130,10 +130,6 @@ class LocalExecutor:
         fut.set_exception(err) if err else fut.set_result(res)
 
 
-class _Pending(FlowError):
-    """Dry run: a dynamic dependency would have to be built first."""
-
-
 class _Entry:
     def __init__(self, owner: int):
         self.owner, self.done = owner, threading.Event()
@@ -229,8 +225,8 @@ class Engine:
         if r.status == "infeasible":
             raise Infeasible(f"{node.kind._xf_kind} infeasible: {r.reason}")
         if r.status == "pending":
-            raise _Pending(f"needs {node.name} built first (dynamic dependency)")
-        raise FlowError(f"{node.name} {r.status}: {r.reason}")
+            raise Pending(f"needs {node.name} built first (dynamic dependency)")
+        raise Blocked(f"{node.name} {r.status}: {r.reason}")
 
     # ---- deciding and building -----------------------------------------------------
 
@@ -312,6 +308,7 @@ class Engine:
                         return r
                 out = self.store.prepare(node.id, node.fp)  # type: ignore[arg-type]
                 say(f"build {node.name} {node.point}")
+                (out / "crossflow.log").touch()
                 t0, token = time.time(), _log.set(out / "crossflow.log")
                 try:
                     result: Artifact | Outcome = node.run(out)
@@ -347,8 +344,8 @@ class Engine:
                 return Outcome("n/a", e.reason)
             except Infeasible as e:
                 return Outcome("infeasible", e.reason)
-            except _Pending as e:
-                return Outcome("pending", str(e))
+            except (Pending, Blocked) as e:
+                return Outcome("pending" if isinstance(e, Pending) else "blocked", str(e))
             except Exception as e:
                 return Outcome("failed", f"{type(e).__name__}: {e}")
         with ThreadPoolExecutor(max_workers=max(1, min(32, len(points)))) as pool:
