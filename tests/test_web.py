@@ -1,0 +1,210 @@
+"""The optional web UI's backend (pycrossflow.web): state, commands, jobs, logs, HTTP."""
+import json
+import shutil
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+import pycrossflow
+from pycrossflow import FlowError
+from pycrossflow.web import App, server
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/cpu_sweep"
+
+EXTRA = '''
+
+import threading
+GATE = threading.Event()
+
+
+class Slow(Artifact):
+    n: int
+
+
+@flow.rule(Slow)
+def slow(c):
+    def run(out):
+        sh(["echo", "slow rule started"])
+        GATE.wait(10)
+        return Slow(n=1)
+    return run
+
+
+@flow.action
+def hello(c):
+    """Say hello to an ELF."""
+    e = c.need(Elf)
+    def run(work):
+        sh(["echo", "hello", e.elf])
+    return run
+'''
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    d = tmp_path / "cpu_sweep"
+    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
+    (d / "crossflow.py").write_text((d / "crossflow.py").read_text() + EXTRA)
+    monkeypatch.chdir(d)
+    return App(pycrossflow.load())
+
+
+def wait(app, n, timeout=20):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        job = next(j for j in app.jobs if j.n == n)
+        if job.status != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def by_kind(state, kind):
+    return [n for n in state["nodes"] if n["kind"] == kind]
+
+
+def test_build_plan_and_state(app):
+    assert app.state()["nodes"] == []
+    job = wait(app, app.command("xflow get elf sw.bench=*")["job"])
+    assert job.status == "done" and "coremark" in job.output and "built" in job.output
+    st = app.state()
+    assert [n["status"] for n in by_kind(st, "elf")] == ["fresh"] * 3
+    assert all(n["stored"] for n in by_kind(st, "elf"))
+    assert st["requests"][0]["line"] == "get elf 'sw.bench=*'" and len(st["requests"][0]["nodes"]) == 3
+
+    assert app.command("get cycles sw.bench=coremark --dry") == {"watched": True}
+    st = app.state()
+    (cyc,) = by_kind(st, "cycles")
+    assert cyc["status"] == "missing" and cyc["action"] == "build" and not cyc["stored"]
+    assert len(cyc["deps"]) == 2 and "get cycles sw.bench=coremark" in [r["line"] for r in st["requests"]]
+    assert json.loads((app.store.base / "web.json").read_text())["requests"][1] == "get cycles sw.bench=coremark"
+
+    app.unwatch("get cycles sw.bench=coremark")
+    assert by_kind(app.state(), "cycles") == []
+
+
+def test_request_outcomes_and_errors(app):
+    app.command("get closed_bitstream target=sky130,arty_a7 --dry")
+    (req,) = app.state()["requests"]
+    assert req["outcomes"] == {"n/a": 1, "pending": 1}    # arty_a7: dynamic dep, not built yet
+    assert "when=Fpga" in req["reason"]
+    with pytest.raises(FlowError, match="did you mean 'cycles'"):
+        app.command("get cylces")
+    with pytest.raises(FlowError, match="unknown key 'cpu.icahce'"):
+        app.command("get cycles cpu.icahce=1")
+    with pytest.raises(FlowError, match="arguments are required: kind"):
+        app.command("get")
+    with pytest.raises(FlowError, match="already running"):
+        app.command("web")
+
+
+def test_node_details_and_log(app):
+    wait(app, app.command("get cycles sw.bench=median")["job"])
+    st = app.state()
+    (elf,) = by_kind(st, "elf")
+    d = app.node(elf["id"])
+    assert d["kind"] == "elf" and d["reads"]["sw.bench"] == "median" and d["entry"] == d["fp"]
+    assert str(d["fields"]["elf"]).endswith("prog.elf") and list(d["files"]) == ["sw/bench/median.c", "sw/lib/util.c"]
+    (cyc,) = by_kind(st, "cycles")
+    assert {x["kind"] for x in app.node(cyc["id"])["deps"]} == {"simulator", "elf"}
+    log = app.log(elf["id"], None, 0)
+    assert "$ riscv64-unknown-elf-gcc" in log["text"] and log["offset"] == log["size"] > 0
+    assert app.log(elf["id"], None, log["offset"])["text"] == ""
+    with pytest.raises(FlowError, match="unknown node"):
+        app.node("nope")
+
+
+def test_text_commands(app):
+    job = wait(app, app.command("ls")["job"])
+    assert job.status == "done" and "groups:" in job.output and "hello" in job.output
+    job = wait(app, app.command("show elf sw.bench=dhrystone")["job"])
+    assert "status: missing -> build" in job.output
+
+
+def test_live_status_and_action_log(app):
+    gate = sys.modules["crossflow"].GATE
+    n = app.command("get slow")["job"]
+    for _ in range(100):
+        nodes = by_kind(app.state(), "slow")
+        if nodes and nodes[0]["status"] == "running":
+            break
+        time.sleep(0.05)
+    assert nodes[0]["status"] == "running" and app.state()["busy"]
+    assert "slow rule started" in app.log(nodes[0]["id"], None, 0)["text"]
+    with pytest.raises(FlowError, match="jobs are running"):
+        app.reload()
+    gate.set()
+    assert wait(app, n).status == "done"
+    assert by_kind(app.state(), "slow")[0]["status"] == "fresh"
+
+    job = wait(app, app.command("do hello sw.bench=coremark")["job"])
+    assert job.status == "done" and job.action_log.name == "action.log"
+    assert "hello" in app.log(None, str(job.n), 0)["text"]
+    with pytest.raises(FlowError, match="an action takes one point, got 3"):
+        app.command("do hello sw.bench=*")
+
+
+def test_failures_and_orphans(app, tmp_path):
+    (Path("tools/spike")).write_text("#!/bin/sh\necho spike broke; exit 1\n")
+    job = wait(app, app.command("get cycles exec=iss")["job"])
+    assert job.status == "failed"
+    st = app.state()
+    (cyc,) = by_kind(st, "cycles")
+    assert cyc["status"] == "failed" and "CommandFailed" in cyc["reason"]
+    assert "spike broke" in app.log(cyc["id"], None, 0)["text"]   # from failed/
+    app.clear()
+    assert by_kind(app.state(), "cycles")[0]["status"] == "missing"
+
+    wait(app, app.command("get elf")["job"])
+    old = {n["id"] for n in by_kind(app.state(), "elf")}
+    src = Path("crossflow.py").read_text().replace("@flow.rule(Elf)", "@flow.rule(Elf, version=2)")
+    Path("crossflow.py").write_text(src)
+    app.reload()
+    st = app.state()
+    orphans = [n for n in by_kind(st, "elf") if n["status"] == "orphan"]
+    assert {n["id"] for n in orphans} == old and "no longer produces it" in orphans[0]["reason"]
+    assert str(app.node(orphans[0]["id"])["fields"]["elf"]).endswith("prog.elf")   # still decodable
+
+
+def test_http(app):
+    srv = server(app.flow, port=0)
+    srv.RequestHandlerClass.app = app
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(path, body=None):
+        req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+    try:
+        code, body = call("/api/describe")
+        assert code == 200 and "cycles" in json.loads(body)["kinds"]
+        code, body = call("/api/command", {"line": "get elf --dry"})
+        assert code == 200 and json.loads(body) == {"watched": True}
+        code, body = call("/api/state")
+        assert code == 200 and by_kind(json.loads(body), "elf")[0]["status"] == "missing"
+        code, body = call("/api/command", {"line": "get cylces"})
+        assert code == 400 and "did you mean 'cycles'" in json.loads(body)["error"]
+        assert call("/api/nope")[0] == 404
+        assert call("/../pyproject.toml")[0] in (404, 503)
+        code, body = call("/")
+        assert code in (200, 503) and (b"<html" in body.lower() or b"not built" in body)
+    finally:
+        srv.shutdown()
+
+
+def test_built_page_is_complete():
+    """The committed build (npm run build in webui/) references assets that exist."""
+    import re
+    from pycrossflow.web import STATIC
+    index = (STATIC / "index.html").read_text()
+    refs = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', index)
+    assert len(refs) == 2 and all((STATIC / r).is_file() for r in refs)
