@@ -1,0 +1,586 @@
+# pycrossflow — parameter-space design flows (spec v0.2)
+
+*A minimal Python flow framework for hardware projects whose structure is a sparse product of actors × configurations × contexts × variants. A more flexible successor to pydesignflow.*
+
+## 0. Why
+
+pydesignflow models a project as hand-named Block instances with tasks. Variation means instantiating a Block once per configuration under a new name. So every combination of actor, configuration, context and variant has to be listed and named by hand. Sharing between combinations (one compiled benchmark used by every cache configuration) also has to be wired by hand.
+
+pycrossflow makes the **parameter space** the main structure. Steps are generic rules. A request names an artifact kind and a point, or a sweep of points. The build graph, and all sharing between points, follow automatically from which parameters each rule actually reads.
+
+## 1. Principles
+
+1. **Two concepts.** *Rules* say how to make a kind of artifact. *Points* say where in the parameter space. Actors, contexts, variants, capabilities, sweeps, aggregation and glue are usage patterns (§9), not framework features.
+2. **Identity follows reads.** An artifact's identity depends only on the parameters its rule read and on the identities of its inputs. Sharing across points is automatic and exact.
+3. **Everything is declared.** Every config key and every artifact field is declared, with a type, in a Python class. Typos and missing values fail when the project loads or when a point is built, before anything runs.
+4. **Plain Python, structured where it helps.** Config namespaces, artifact kinds and the project are classes; rules are functions. No DSL, no required YAML, stdlib only.
+5. **The user controls expensive work.** Staleness is always detected. Rerunning long steps is a policy choice (§5.3).
+6. **Inapplicability and infeasibility are data**, not crashes, so a sweep over a sparse space works as is.
+7. **Small.** Every feature has to justify itself against principle 1. Target ≤ ~1800 lines for the core.
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| flow | the project object (`Flow`) that config classes and rules register with |
+| key | dotted string naming one config field, e.g. `cpu.icache` |
+| group | a `Group` subclass declaring the fields of one selectable dimension, e.g. `Target`. Its key (`target`) holds the selected variant's name |
+| variant | a concrete subclass of a group that supplies values for its fields, e.g. `NexysVideo` (`target=nexys_video`) |
+| params | a `Params` subclass: a namespace of fields with defaults and no variants, e.g. `Sw` (`sw.bench`, `sw.flags`) |
+| axis | a key with a known domain: every group key, and params fields declared with `Axis` |
+| point | immutable recipe: explicit variant selections + explicit field values; flattens to a config |
+| artifact kind | an `Artifact` subclass declaring the fields of a result, e.g. `Bitstream` (CLI name `bitstream`) |
+| rule | function that plans how to produce one kind; may have an applicability condition |
+| plan | cheap phase of a rule: reads config, declares inputs, returns a run function |
+| run | expensive phase: writes files into an output dir, returns the artifact |
+| dep | handle to another artifact requested during plan |
+| id | hash of what an artifact *is*: rule, version, values read, glob patterns, dep ids |
+| fp | fingerprint of what it was *built from*: id, rule code, file contents, dep fps |
+| store | directory of built artifacts indexed by id and fp |
+
+## 3. Configuration
+
+### 3.1 Groups and variants
+```python
+from pycrossflow import Flow, Group
+
+flow = Flow(resources={"cpu": 16, "vivado": 2})
+
+@flow.config
+class Target(Group):                     # key "target"; fields "target.kind", ...
+    kind: str
+
+class Fpga(Target, abstract=True):       # shared structure, not selectable
+    kind = "fpga"
+    part: str
+
+class NexysVideo(Fpga, default=True):    # variant "nexys_video"
+    part = "xc7a200tsbg484-1"
+
+class ArtyA7(Fpga):                      # variant "arty_a7"
+    part = "xc7a100tcsg324-1"
+
+class Sky130(Target):                    # variant "sky130", adds its own field
+    kind = "asic"
+    pdk: str = "sky130A"
+```
+- A direct subclass of `Group` is a group root. Register it with `@flow.config`; its subclasses are collected when the project finishes loading. The group key is the root's class name in snake_case, or the `name=` class keyword.
+- Fields are class annotations and are inherited. Values are class attributes, also inherited and overridable.
+- Every subclass is a variant unless it is declared with `abstract=True`. That keyword is not inherited. A variant must have a value for every field it has; otherwise loading fails with an error naming the class and the missing fields.
+- Variant names are snake_case class names (`NexysVideo` → `nexys_video`: insert `_` before an uppercase letter that follows a lowercase letter or digit, then lowercase), or the `name=` keyword, e.g. `class PicoRV32(Cpu, name="picorv32")`. Duplicate names in a group are an error.
+- At most one variant per group has `default=True`. If a group has no default and no selection, reading any of its fields, or using one of its classes in `when`, is an error ("no variant of `cpu` selected").
+- Variants can subclass variants (`class NexysVideoSlow(NexysVideo)`) to make variants of variants.
+- `Target.variant(name, base=None, **values)` creates a variant programmatically, e.g. from a board list kept in a TOML file.
+- Reserved: the class attribute `implies` (§3.4) and the class keywords `name`, `default`, `abstract`. Field names must not start with `_`.
+
+### 3.2 Params
+```python
+from pycrossflow import Params, Axis
+
+@flow.config
+class Sw(Params):                        # keys "sw.isa", "sw.flags", "sw.bench"
+    isa: str = Axis("rv32imc", ["rv32i", "rv32imc"])
+    flags: str = "-O2"
+    bench: str = Axis("coremark", lambda: sorted(p.stem for p in Path("sw/bench").glob("*.c")))
+```
+- Every params field needs a default. The namespace is the snake_case class name or `name=`.
+- `Axis(default, values)` adds a domain: a list, or a zero-argument callable evaluated at most once per invocation. Domains are used for `*` expansion and `c.values()`.
+- Params have no variants. Use a group when you need variants.
+
+### 3.3 Types and validation
+Allowed config field types are `str`, `int`, `float`, `bool`, `list[...]`, `dict[str, ...]` and `X | None`. Values are checked shallowly against the annotation; container element types aren't checked. Mutable defaults are copied, never shared.
+
+Validation happens at two points:
+- **When the project loads:** variants are complete, class values have the right types, names are unique, reserved words aren't used, and every key in an `implies` exists.
+- **When a point is built** (CLI, API, overrides, presets):
+  - an unknown key is an error that lists the closest matches (`cpu.icahce` → did you mean `cpu.icache`?);
+  - a key that isn't a field of the selected variant is an error (`target.part` with `target=sky130`);
+  - a type mismatch is an error;
+  - an unknown variant name is an error.
+
+Reading an undeclared key anywhere, including in `when`, is an error. Declared keys always have a value, so a key can't be missing at run time.
+
+### 3.4 Points, flattening, presets
+A point is `(selections, sets)`: explicit variant selections plus explicit field values. A variant can act as a preset by implying selections or values in other groups through a class attribute, e.g. `implies = {"cpu": "turvo32", "cpu.icache": 8192}`.
+
+Flattening turns a point into a config:
+1. **Resolve selections.** Precedence is explicit > implied by a selected variant > `default=True`. Iterate to a fixpoint, since implied selections can imply further ones. A cycle or non-convergence is an error.
+2. **Apply values.** Start from params defaults. Then apply each selected variant's field values, then `implies` values. A variant's `implies` values come after the variants it implies, so the more specific preset wins. If two `implies` not ordered by implication set the same key to different values, raise an error naming both.
+3. **Apply explicit sets** last. They always win and survive changes of selection, as long as the key is still valid.
+4. **Validate** (§3.3).
+
+Points are hashable and cheap, and flattening is memoized.
+
+### 3.5 Derived values
+A `@property` on a group or params class is a derived value, read like a field: `c[Tools].vivado_bin`, or the key `tools.vivado_bin`. It is evaluated on an instance of the selected variant populated with the flattened values. Reads inside it aren't tracked; its resolved value is recorded instead (§5.1). So changing a property's code changes the ids of exactly the rules that read it. Properties can't be set from the CLI.
+
+### 3.6 Overrides
+`c.need(Kind, {...})` and the Python API take override dicts. A group key selects a variant (by name or by class: `{"cpu": PicoRV32}`); a dotted key becomes an explicit set. The point is then re-flattened and re-validated, so fields of a replaced variant disappear.
+
+## 4. Rules
+
+### 4.1 Artifact kinds
+```python
+from pycrossflow import Artifact
+
+class Filelist(Artifact):                # CLI name "filelist"
+    top: str
+    files: list[Path]
+    defines: dict[str, int]
+
+class Simulator(Artifact):
+    cmd: list[str]
+    def command(self, elf: Path) -> list[str]:
+        return [a.replace("{elf}", str(elf)) for a in self.cmd]
+```
+- Fields are annotations. Besides the config types, `Path`, `list[Path]` and `dict[str, Path]` are allowed, and defaults are allowed. Methods are allowed; they are code and aren't stored.
+- Artifacts are constructed with keyword arguments. Missing or unknown fields and shallow type mismatches raise.
+- The kind name is the snake_case class name, or the `name=` class keyword. Kinds are registered by the rules that produce them; two different classes with the same kind name are an error.
+- Reserved attribute names: `out` (the artifact's directory) and `meta` (its `meta.json` as a dict).
+
+### 4.2 Declaration
+```python
+@flow.rule(Bitstream, when=Fpga, sticky=True, resources={"cpu": 8, "vivado": 1})
+def implement(c):
+    fl = c.need(Filelist)
+    part, seed = c[Fpga].part, c[Impl].seed
+    def run(out):
+        sh(["vivado", "-mode", "batch", ...], cwd=out)
+        return Bitstream(bit=out / "top.bit", wns=parse_wns(out / "timing.rpt"))
+    return run
+```
+| param | meaning |
+|---|---|
+| kind | the `Artifact` subclass produced (positional) |
+| when | applicability: a variant class (the rule applies when the selected variant of that class's group is that class or a subclass of it), a callable on an untracked config view, or a list of these that must all hold. Exceptions propagate |
+| version | bump to force a new identity, e.g. after changing a helper function |
+| sticky | stale entries are reused with a warning unless a rebuild is forced (§5.3) |
+| resources | demands for the scheduler; default `{"cpu": 1}` |
+| name | stable rule name; default `module.qualname` |
+
+### 4.3 Plan context `c`
+| call | effect |
+|---|---|
+| `c[Cls]` | view of a group's selected variant or of a params namespace; typed as `Cls` for IDEs. Each field or property read is tracked separately. `Cls` may be a subclass such as `Fpga`; if the selected variant isn't one, that's an error (use `when=Fpga`) |
+| `c["dotted.key"]` | tracked read of one field by key |
+| `c.peek(key)` | untracked read, only for execution hints (threads, verbosity) |
+| `c.values(key)` | domain of a group key or an `Axis` field (untracked; changes show up through dep ids) |
+| `c.need(Kind, overrides=None, /, *, optional=False, **groups)` | declare a dep at the current point + overrides; returns a `Dep` typed as `Kind`. `**groups` is sugar for selecting variants (`cpu="picorv32"`). With `optional=True`, returns `None` instead of propagating `NotApplicable` |
+| `c.value(Kind, overrides=None, /, **groups)` | like `need`, but blocks until the artifact is built and returns it (dynamic dependency, §4.7) |
+| `c.files(*globs)` | declare source files (globs relative to the project root); returns a sorted `list[Path]`. Patterns go into the id, contents into the fp. Warns if a pattern matches nothing |
+| `c.skip(reason)` | raise `NotApplicable` |
+
+Plan must be a deterministic function of its tracked reads, its declared files and the values returned by `c.value`. It returns the run callable.
+
+**Sealing.** After plan returns, `c` and every view obtained from it are sealed: any further use raises, with a message saying which value to read during plan. Only `Dep` handles carry into run. So plan reads the values run needs into local variables. This guarantees the id can't miss a value that run uses.
+
+### 4.4 Run
+`run(out: Path) -> Kind`. `out` is the artifact's final directory, initially empty, and run may write anything under it. Run must return an instance of the rule's kind; anything else is an error. `Dep` handles are resolved by then:
+- `fl.files` reads a field of the dep's artifact;
+- `sim.command(...)` calls one of its methods;
+- `fl.out` is its output directory.
+
+Helper: `sh(cmd, *, cwd=None, env=None, capture=False)` runs a subprocess. `cmd` items may be `str` or `Path`. It tees the command and its output into the current job's `out/crossflow.log` (found via a contextvar), raises `CommandFailed` on a nonzero exit, and returns stdout when `capture=True`.
+
+### 4.5 Rule selection
+To produce a kind at a point, evaluate `when` for every rule producing that kind:
+- exactly one applies → use it;
+- none applies → `NotApplicable`, with a reason listing the candidates;
+- more than one applies → error (make the conditions disjoint).
+
+An unknown kind name on the CLI is an error.
+
+Several rules per kind is how *capabilities* work (§9.2).
+
+### 4.6 Outcomes
+| outcome | raised by | cached | effect on dependents |
+|---|---|---|---|
+| `NotApplicable` | `when`, `c.skip`, no applicable provider | no (cheap) | propagates, unless the dep was requested with `optional=True` |
+| `Infeasible(reason)` | run | yes: `result.json` = `{"__infeasible__": reason}` | dependents become infeasible, with the cause chain |
+| any other exception | plan or run | no | dependents are blocked; other work continues; nonzero exit |
+
+### 4.7 Dynamic dependencies
+`c.value()` makes a dependency dynamic: plan blocks until that artifact exists and can branch on its fields. This covers timing-closure loops, BMC depth escalation and design-space exploration drivers (§9.5). All deps, from both `need` and `value`, contribute their ids to the dependent's id.
+
+## 5. Identity, fingerprint, freshness
+
+### 5.1 id (what it is)
+`id = H(rule.name, kind, version, reads, globs, sorted dep ids)`, where `reads` is `{key: resolved value}` for every tracked field or property read. Two points that agree on everything a rule cares about, directly or through its deps, get the same id and are built once.
+
+### 5.2 fp (what it was built from)
+`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run; helper functions aren't covered, so use `version` for those. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`.
+
+### 5.3 Status and policy
+| status | condition |
+|---|---|
+| fresh | an entry with exactly this (id, fp) exists |
+| stale | entries for this id exist, but none with this fp |
+| missing | no entry for this id, or the stored result no longer matches its kind's fields |
+| n/a, infeasible, failed | per §4.6 |
+
+Policy is set with `--stale=auto|reuse|rebuild`, default `auto`:
+- `auto`: rebuild stale non-sticky entries; reuse the latest entry of a stale sticky rule, with a warning.
+- `reuse`: reuse the latest entry of every stale rule, with a warning.
+- `rebuild`: rebuild every stale entry, sticky or not.
+
+`--force KIND,...` rebuilds those kinds even when fresh. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
+
+### 5.4 Hashing
+Canonical JSON (sorted keys, compact separators, tuples as lists), hashed with SHA-256, hex truncated to 20 characters.
+
+## 6. Store
+```
+.crossflow/                  # or $CROSSFLOW_STORE (shareable between checkouts/users)
+  store/<id>/<fp>/           # out dir: rule outputs + result.json + meta.json + crossflow.log
+  store/<id>/latest          # fp of the most recent completed build (written atomically)
+  store/<id>/.lock
+  failed/<kind>-<id>-<ts>/   # failed builds are moved here for debugging
+```
+- Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
+- Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
+- `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to the project root (`root:`), or else as absolute paths (`abs:`).
+- `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp), the point recipe that first produced the artifact, timing, host, pycrossflow version.
+- `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/`.
+
+## 7. Execution
+- **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.
+- **Executor.** A thread pool. A job starts when its resource demands fit within the capacities given to `Flow(resources=...)`; `-j N` sets `cpu`. A demand larger than the capacity is clamped, so the job runs alone, and a warning is printed.
+- **Keep going** by default: independent work continues after a failure. A summary is printed at the end, with exit code 1 on any failure.
+- The executor is an internal interface (`submit(job) -> Future`), so Slurm or remote backends can be added later. v1 ships local execution only.
+
+## 8. Interfaces
+
+### 8.1 Project file
+`crossflow.py` is found by walking up from the current directory, or given with `-f PATH`. It is imported as a normal module and must define a module-level `flow = Flow(...)`. The project root is its directory.
+
+### 8.2 CLI
+```
+xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
+xflow show KIND [ASSIGN ...]     # id, fp, status, reads, dep tree, artifact fields, paths
+xflow ls                         # groups/variants/fields, params/domains, kinds/fields, rules, resources
+xflow gc                         # mark-and-sweep (§6)
+```
+`ASSIGN` forms:
+- `group=variant`: select a variant; `group=a,b` sweeps.
+- `key=v`: parsed according to the field's declared type (str fields take the raw text). For scalar fields, `key=a,b,c` sweeps; list and dict fields take one JSON value and are never split.
+- `key=*`: sweep over the whole domain of a group or `Axis` field.
+- `key:=JSON`: one literal JSON value, never split.
+
+Several sweeps form a cartesian product. Every point is validated (§3.3) before planning starts. Output is one row per requested point, showing only the swept keys, the status and the path.
+- `--dry` shows the node graph with statuses and planned actions without building.
+- `--link DIR` symlinks each result's out dir to `DIR/<k=v,k=v>` (swept keys only; `/` in values replaced by `_`).
+
+### 8.3 Python API
+```python
+import pycrossflow
+flow = pycrossflow.load()                     # finds crossflow.py, returns its Flow
+r = flow.get(Cycles, {"cpu": PicoRV32, "sw.bench": "coremark"})   # Cycles instance; builds if needed
+rows = flow.sweep(Cycles, {"sw.bench": "*", "cpu.icache": [1024, 2048]})  # [(Point, Cycles | Outcome)]
+g = flow.plan(Cycles, {...})                  # dry run: nodes with statuses
+```
+These methods take the same options as the CLI, as keyword arguments (`stale=`, `force=`, `jobs=`). `Outcome` has `.status` and `.reason`.
+
+### 8.4 Suggested layout
+```
+pycrossflow/__init__.py   public API re-exports
+pycrossflow/config.py     Group, Params, Axis, variants, validation, Point, flattening, views, hashing
+pycrossflow/rules.py      Artifact, rule registration, selection, plan context, Dep, outcomes
+pycrossflow/engine.py     planning, ids/fps, policy, scheduler, sh
+pycrossflow/store.py      layout, locks, (de)serialization, gc
+pycrossflow/flow.py       Flow object, project loading, Python API
+pycrossflow/cli.py        argparse front end (entry point `xflow`)
+tests/  examples/cpu_sweep/
+```
+
+## 9. Patterns (not features)
+
+### 9.1 Actors → filelist
+Each actor is a variant of a group such as `Cpu`. One `Filelist` rule turns the selected variant into `top`, `files` and `defines`. Every tool backend (Verilator, Yosys, Vivado, SBY, Questa) consumes `Filelist`. N actors and M tools take N + M definitions.
+
+### 9.2 Capabilities
+A capability is an `Artifact` class with several providing rules, selected with `when=<variant class>`. The class's fields and methods are the interface, e.g. `Simulator.command(elf)`. Providers might be a Verilator model, an ISS, an FPGA board runner or gate-level sim. Consumers (`Cycles`, `Trace`) are written once. Golden-model cosim needs two capabilities: the DUT trace and the reference trace.
+
+### 9.3 Contexts and variants
+Contexts are groups whose variants may have no fields at all, so a rule's `when` names a class instead of comparing strings:
+```python
+@flow.config
+class Exec(Group): pass
+class Verilator(Exec, default=True): pass
+class Iss(Exec): pass
+```
+The same works for `Verif` (`Bmc`, `Cosim`, `SelfCheck`). Variant knobs such as an implementation directive live in params.
+
+### 9.4 Sweeps and aggregation
+A sweep is a request over many points. An aggregation is an ordinary rule that `need`s many points via overrides and writes a table or plot.
+
+### 9.5 Iteration
+Timing closure, seed sweeps, BMC depth escalation and design-space exploration are each a rule whose plan loops over `c.value()` and decides.
+
+### 9.6 Tool versions, seeds, hints
+Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a property for the binary path. A tool upgrade then changes exactly the ids of the rules that use that tool. Seeds are ordinary params fields. Threads and verbosity are read with `c.peek`.
+
+### 9.7 From pydesignflow
+| pydesignflow | pycrossflow |
+|---|---|
+| `Flow` object | `Flow` object |
+| Block class | variant classes of a group (what a component is) + rules (what can be made from it) |
+| Block instance name (`systb_student`) | point (`tb=sys sw.prog=student`) |
+| task method | rule function producing an artifact kind |
+| `requires={'syn': '.synthesize'}` | `c.need(Netlist)` |
+| `Result` object | `Artifact` subclass with declared fields |
+| `build/<block>/<task>/` | `.crossflow/store/<id>/<fp>/` |
+| explicit rebuild | `sticky=True` + `--force` |
+
+Rules are deliberately not methods of component classes. Keeping steps separate from components is what turns N components × M steps into N + M definitions.
+
+## 10. Example crossflow.py
+```python
+from pathlib import Path
+from pycrossflow import Flow, Group, Params, Axis, Artifact, sh, Infeasible
+
+flow = Flow(resources={"cpu": 16, "vivado": 2})
+
+# ---- configuration ---------------------------------------------------------
+
+@flow.config
+class Cpu(Group):
+    top: str
+    rtl: str
+    icache: int = 4096
+
+class Turvo32(Cpu, default=True):
+    top = "turvo32_top"
+    rtl = "rtl/turvo32"
+
+class PicoRV32(Cpu, name="picorv32"):
+    top = "picorv32"
+    rtl = "rtl/picorv32"
+    icache = 0
+
+@flow.config
+class Target(Group):
+    kind: str
+
+class Fpga(Target, abstract=True):
+    kind = "fpga"
+    part: str
+
+class NexysVideo(Fpga, default=True):
+    part = "xc7a200tsbg484-1"
+
+class ArtyA7(Fpga):
+    part = "xc7a100tcsg324-1"
+
+class Sky130(Target):
+    kind = "asic"
+    pdk: str = "sky130A"
+
+@flow.config
+class Exec(Group): pass
+class Verilator(Exec, default=True): pass
+class Iss(Exec): pass
+
+@flow.config
+class Sw(Params):
+    isa: str = Axis("rv32imc", ["rv32i", "rv32imc"])
+    flags: str = "-O2"
+    bench: str = Axis("coremark", lambda: sorted(p.stem for p in Path("sw/bench").glob("*.c")))
+
+@flow.config
+class Impl(Params):
+    directive: str = "Default"
+    seed: int = 0
+    max_seeds: int = 8
+
+@flow.config
+class Tools(Params):
+    vivado: str = "2024.2"
+
+    @property
+    def vivado_bin(self) -> str:
+        return f"/opt/Xilinx/Vivado/{self.vivado}/bin/vivado"
+
+@flow.config
+class Sweep(Params):
+    icache: list[int] = [1024, 4096]
+
+# ---- artifact kinds --------------------------------------------------------
+
+class Filelist(Artifact):
+    top: str
+    files: list[Path]
+    defines: dict[str, int]
+
+class Elf(Artifact):
+    elf: Path
+
+class Simulator(Artifact):
+    cmd: list[str]
+    def command(self, elf: Path) -> list[str]:
+        return [a.replace("{elf}", str(elf)) for a in self.cmd]
+
+class Cycles(Artifact):
+    cycles: int
+
+class Bitstream(Artifact):
+    bit: Path
+    wns: float
+
+class ClosedBitstream(Artifact):
+    bit: Path
+    seed: int
+
+class IcacheSweep(Artifact):
+    csv: Path
+
+# ---- rules -----------------------------------------------------------------
+
+@flow.rule(Filelist)
+def filelist(c):
+    cpu = c[Cpu]
+    top, rtl, icache = cpu.top, cpu.rtl, cpu.icache
+    files = c.files(f"{rtl}/**/*.sv")
+    return lambda out: Filelist(top=top, files=files, defines={"ICACHE_BYTES": icache})
+
+@flow.rule(Elf)  # reads sw.* only -> shared by all cpus, caches and targets
+def compile_bench(c):
+    sw = c[Sw]
+    isa, flags, bench = sw.isa, sw.flags, sw.bench
+    srcs = c.files(f"sw/bench/{bench}.c", "sw/lib/*.c")
+    def run(out):
+        sh(["riscv64-unknown-elf-gcc", f"-march={isa}", "-mabi=ilp32", *flags.split(),
+            *srcs, "-o", out / "prog.elf"])
+        return Elf(elf=out / "prog.elf")
+    return run
+
+@flow.rule(Simulator, when=Verilator)
+def verilate(c):
+    fl = c.need(Filelist)
+    def run(out):
+        defs = [f"-D{k}={v}" for k, v in fl.defines.items()]
+        sh(["verilator", "--binary", "--top-module", fl.top, *defs, *fl.files, "-Mdir", out])
+        return Simulator(cmd=[str(out / f"V{fl.top}"), "+elf={elf}"])
+    return run
+
+@flow.rule(Simulator, when=Iss)
+def iss(c):
+    isa = c[Sw].isa
+    return lambda out: Simulator(cmd=["spike", f"--isa={isa}", "{elf}"])
+
+@flow.rule(Cycles)
+def run_bench(c):
+    sim, elf = c.need(Simulator), c.need(Elf)
+    def run(out):
+        log = sh(sim.command(elf.elf), capture=True)
+        return Cycles(cycles=int(log.rsplit("cycles=", 1)[1].split()[0]))
+    return run
+
+@flow.rule(Bitstream, when=Fpga, sticky=True, resources={"cpu": 8, "vivado": 1})
+def implement(c):
+    fl, impl = c.need(Filelist), c[Impl]
+    part, directive, seed = c[Fpga].part, impl.directive, impl.seed
+    vivado = c[Tools].vivado_bin
+    def run(out):
+        sh([vivado, "-mode", "batch", "-source", "scripts/impl.tcl", "-tclargs",
+            part, directive, str(seed), *fl.files], cwd=out)
+        return Bitstream(bit=out / "top.bit", wns=float((out / "wns.txt").read_text()))
+    return run
+
+@flow.rule(ClosedBitstream, when=Fpga)  # dynamic: try seeds until timing is met
+def closure(c):
+    for seed in range(c[Impl].max_seeds):
+        r = c.value(Bitstream, {"impl.seed": seed})
+        if r.wns >= 0:
+            return lambda out: ClosedBitstream(bit=r.bit, seed=seed)
+    def fail(out):
+        raise Infeasible("no seed met timing")
+    return fail
+
+@flow.rule(IcacheSweep)  # aggregation is just a rule with many deps
+def icache_sweep(c):
+    deps = {(s, b): c.need(Cycles, {"cpu.icache": s, "sw.bench": b})
+            for s in c[Sweep].icache for b in c.values("sw.bench")}
+    def run(out):
+        rows = ["icache,bench,cycles"] + [f"{s},{b},{d.cycles}" for (s, b), d in deps.items()]
+        (out / "sweep.csv").write_text("\n".join(rows))
+        return IcacheSweep(csv=out / "sweep.csv")
+    return run
+```
+```
+xflow get cycles cpu=turvo32,picorv32 cpu.icache=1024,4096 sw.bench='*' exec=verilator,iss
+xflow get closed_bitstream target=nexys_video,arty_a7 impl.directive=Explore --dry
+xflow get icache_sweep sweep.icache='[1024,2048,4096,8192]' --link results/
+xflow show cycles sw.bench=coremark
+xflow get cycles cpu.icahce=2048        # error before anything runs: did you mean cpu.icache?
+```
+In the first command:
+- each `Elf` is built once per benchmark;
+- a Verilator `Simulator` is built once per (cpu, icache);
+- with `exec=iss`, the cpu and its cache are never read, so those `Cycles` are computed once and shared by every cpu/icache row.
+
+`target=sky130` would make `closed_bitstream` n/a, not an error.
+
+## 11. Non-goals (v1)
+- Hermetic sandboxing
+- Remote/Slurm execution (interface only)
+- Early cutoff on output hashes
+- Planning cache across invocations
+- Deep type checking of container elements
+- GUI
+- YAML/TOML loading (`crossflow.py` can load such files itself and use `Group.variant`)
+- pydesignflow import shim
+
+## 12. Implementation plan
+Each milestone ends with its tests green. Tests use stub tools (small Python scripts or `sh` with `echo`/`cp`), never real EDA tools. They count run invocations to verify sharing.
+
+**M1 Config.** `Flow.config`, `Group`/`Params`/`Axis`, variant collection and naming, load-time validation, properties, `Point`, flattening with `implies`, overrides, point validation, tracked views, canonical hashing.
+Tests:
+- an incomplete variant fails at load, naming the class and its missing fields;
+- `abstract` is not inherited; snake_case names, `name=` and duplicate-name errors;
+- `cpu.icahce` is rejected with `cpu.icache` suggested;
+- `target.part` with `target=sky130` is rejected; type mismatches are rejected;
+- selection precedence (explicit > implied > default); the implier wins; an `implies` conflict error; a selection cycle error;
+- an override drops the old variant's fields; explicit sets survive a selection change;
+- property values are recorded, and inner reads are not;
+- hash stability.
+
+**M2 Rules and planning.** `Artifact` (fields, validation, kind names, reserved names), `Flow.rule` with all `when` forms, selection, plan context, sealing of `c` and views, `NotApplicable`/`optional`, `files`, id computation, node registry, memoized concurrent planning.
+Tests:
+- projection: `Elf` has the same id across 4 icache values and both cpus;
+- the id changes when a read value, a property value, `version`, a glob or a dep id changes, and not when an unread field changes;
+- `when=Fpga` selection; `c[Fpga]` with `target=sky130` errors;
+- n/a propagation and `optional`; ambiguity and unknown-kind errors;
+- using `c` or a view inside run raises with a helpful message;
+- run returning the wrong type raises;
+- dependency cycle error.
+
+**M3 Store and freshness.** Layout, locks, completion marker, artifact (de)serialization including paths, fp, statuses, stale policy (sticky, `--force`), `latest`, infeasible caching, gc.
+Tests:
+- editing a source file → stale → rebuilt, but reused if sticky;
+- downstream fp stays consistent under sticky reuse;
+- `--force`;
+- infeasible results are cached and not rerun;
+- crash debris is cleaned up;
+- a stored result that no longer matches its class counts as missing;
+- two processes requesting the same artifact build it once;
+- gc keeps the reachable closure.
+
+**M4 Execution.** Resource-aware pool, `sh` + logging, keep-going, `failed/`, blocking `c.value()`.
+Tests:
+- resource capacities are never exceeded (instrumented);
+- a failure blocks only its dependents;
+- the closure loop builds exactly seeds 0..k;
+- deduplicated builds when the same artifact is planned concurrently.
+
+**M5 CLI and API.** Typed assignment parsing (`=`, `,`, `*`, `:=`), up-front point validation, result tables, `--dry`, `--link`, `--json`, `show`, `ls`, `gc`; `pycrossflow.load`, `flow.get/sweep/plan`.
+Tests: parsing per field type; end-to-end runs on the example.
+
+**M6 Example and docs.** `examples/cpu_sweep/` mirroring §10 with stub tools, plus README (5-minute tutorial) and DECISIONS.md (every judgment call).
+Acceptance:
+- the first command of §10 runs end to end;
+- `Elf` is built exactly once per benchmark;
+- a second identical invocation does no work;
+- the `cpu.icahce` typo fails before any build starts.
+
+## 13. Quality bar
+Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throughout, and docstrings on every public class and function. The core stays at ≤ ~1800 lines, excluding tests and examples. When in doubt, leave it out and note it in DECISIONS.md.
