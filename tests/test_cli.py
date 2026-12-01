@@ -225,3 +225,22 @@ def test_python_api(example):
     with pytest.raises(pycrossflow.NotApplicable):
         flow.get("closed_bitstream", {"target": "sky130"})
     assert pycrossflow.load(d / "crossflow.py").root == d
+
+
+def test_describe_and_ls_json(example, capsys):
+    d, calls, log = example
+    flow = pycrossflow.load()
+    desc = flow.describe()
+    assert json.loads(json.dumps(desc)) == desc                       # JSON-compatible
+    s = flow.schema()
+    assert set(desc["groups"]) == set(s.groups) and set(desc["params"]) == set(s.params)
+    assert desc["groups"]["cpu"]["fields"] == {"top": "str", "rtl": "str", "icache": "int"}
+    assert desc["groups"]["cpu"]["variants"]["picorv32"]["values"]["icache"] == 0
+    assert desc["params"]["sw"]["fields"]["bench"]["domain"] == ["coremark", "dhrystone", "median"]
+    assert desc["derived"] == ["tools.vivado_bin"]
+    assert set(desc["kinds"]) == set(flow.kinds) and len(desc["rules"]) == len(flow.rules)
+    implement = next(r for r in desc["rules"] if r["name"] == "implement")
+    assert implement == {"name": "implement", "module": "crossflow", "doc": "", "when": ["Fpga"],
+                         "kind": "bitstream", "sticky": True, "resources": {"cpu": 8, "vivado": 1}}
+    assert main(["ls", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == desc

@@ -210,32 +210,41 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
 
 
 def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow ls`: groups, variants, fields, params, domains, kinds, rules and resources."""
-    s = flow.schema()
+    """`xflow ls`: groups, params, kinds, rules and actions by module, resources (--json: all)."""
+    d = flow.describe()
+    if a.json:
+        print(json.dumps(d, indent=1))
+        return 0
     print("groups:")
-    for k, g in s.groups.items():
+    for k, g in d["groups"].items():
         print(f"  {k}")
-        for name, v in g.variants.items():
-            vals = ", ".join(f"{f}={v.values[f]!r}" for f in v.fields)
-            print(f"    {name}{' (default)' if name == g.default else ''}{': ' + vals if vals else ''}")
+        for name, v in g["variants"].items():
+            vals = ", ".join(f"{f}={x!r}" for f, x in v["values"].items())
+            print(f"    {name}{' (default)' if name == g['default'] else ''}{': ' + vals if vals else ''}")
     print("params:")
-    for ns, p in s.params.items():
-        for f, tp in p.fields.items():
-            key = f"{ns}.{f}"
-            dom = f"  domain: {s.domain(key)}" if key in s.domains else ""
-            print(f"  {key}: {tname(tp)} = {p.values[f]!r}{dom}")
-    if s.props:
-        print("derived:\n" + "\n".join(f"  {k}" for k in sorted(s.props)))
+    for ns, p in d["params"].items():
+        for f, x in p["fields"].items():
+            dom = f"  domain: {x['domain']}" if "domain" in x else ""
+            print(f"  {ns}.{f}: {x['type']} = {x['default']!r}{dom}")
+    if d["derived"]:
+        print("derived:\n" + "\n".join(f"  {k}" for k in d["derived"]))
     print("kinds:")
-    for name, k in flow.kinds.items():
-        print(f"  {name}: " + ", ".join(f"{f}: {tname(t)}" for f, t in k._fields().items()))
-    print("rules:")
-    for r in flow.rules:
-        res = ", ".join(f"{k}={v}" for k, v in r.resources.items())
-        print(f"  {r.describe()} -> {r.kind._xf_kind}{'  sticky' if r.sticky else ''}  [{res}]")
-    if flow.actions:
-        print("actions:\n" + "\n".join(f"  {x.describe()}" for x in flow.actions.values()))
-    print("resources: " + ", ".join(f"{k}={v}" for k, v in flow.resources.items()))
+    for name, k in d["kinds"].items():
+        print(f"  {name}: " + ", ".join(f"{f}: {t}" for f, t in k["fields"].items()))
+    for title in ("rules", "actions"):
+        modules: dict[str, list] = {}
+        for r in d[title]:
+            modules.setdefault(r["module"], []).append(r)
+        if modules:
+            print(f"{title}:")
+        for m, rs in modules.items():
+            print(f"  {m}")
+            for r in rs:
+                when = f" (when={', '.join(r['when'])})" if r["when"] else ""
+                res = ", ".join(f"{k}={v}" for k, v in r.get("resources", {}).items())
+                print(f"    {r['name']}{when}" + (f" -> {r['kind']}{'  sticky' if r['sticky'] else ''}"
+                                                  f"  [{res}]" if "kind" in r else ""))
+    print("resources: " + ", ".join(f"{k}={v}" for k, v in d["resources"].items()))
     return 0
 
 
@@ -269,7 +278,8 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.choices["get"]
     g.add_argument("--link", metavar="DIR", help="symlink results to DIR/<k=v,...>")
     g.add_argument("--json", action="store_true", help="print results as JSON")
-    sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations")
+    sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations"
+                   ).add_argument("--json", action="store_true", help="everything, as JSON")
     sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
     a = ap.parse_args(argv)
     global _CWD

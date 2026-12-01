@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import itertools
 import os
 import pkgutil
@@ -10,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from .config import ConfigError, FlowError, Group, Params, Point, Schema, is_container, suggest
+from .config import ConfigError, FlowError, Group, Params, Point, Schema, is_container, suggest, tname
 from .engine import Engine, Node
 from .rules import Artifact, Outcome, Rule
 
@@ -166,6 +167,35 @@ class Flow:
         plan.rows = rows
         return plan
 
+    def describe(self) -> dict[str, Any]:
+        """The whole flow as JSON-compatible data: what `xflow ls` shows, plus docstrings."""
+        s = self.schema()
+
+        def doc(o: Any) -> str:
+            return inspect.cleandoc(o.__dict__.get("__doc__") or "")
+
+        def rule(r: Rule) -> dict[str, Any]:
+            return {"name": r.name, "module": r.fn.__module__, "doc": inspect.getdoc(r.fn) or "",
+                    "when": [getattr(w, "__name__", repr(w)) for w in r.when],
+                    **({"kind": r.kind._xf_kind, "sticky": r.sticky, "resources": r.resources}
+                       if r.kind else {})}
+        return {
+            "groups": {k: {"doc": doc(g.root), "default": g.default,
+                           "fields": {key[len(k) + 1:]: tname(t) for key, t in s.types.items()
+                                      if key.startswith(k + ".")},
+                           "variants": {n: {"doc": doc(v.cls), "values": v.values}
+                                        for n, v in g.variants.items()}}
+                       for k, g in s.groups.items()},
+            "params": {ns: {"doc": doc(p.cls), "fields": {
+                f: {"type": tname(t), "default": p.values[f],
+                    **({"domain": s.domain(f"{ns}.{f}")} if f"{ns}.{f}" in s.domains else {})}
+                for f, t in p.fields.items()}} for ns, p in s.params.items()},
+            "derived": sorted(s.props),
+            "kinds": {n: {"doc": doc(k), "fields": {f: tname(t) for f, t in k._fields().items()}}
+                      for n, k in self.kinds.items()},
+            "rules": [rule(r) for r in self.rules],
+            "actions": [rule(a) for a in self.actions.values()],
+            "resources": dict(self.resources)}
 
     def do(self, name: str, overrides: dict[str, Any] | None = None, *, dry: bool = False,
            **opts: Any) -> Any:

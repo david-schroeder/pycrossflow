@@ -112,6 +112,7 @@ def test_cli_do(actions, tmp_path, capsys, monkeypatch):
     with pytest.raises(RuntimeError, match="cable unplugged"):
         main(["do", "broken"])                                  # traceback, exit code 1
     assert main(["ls"]) == 0
-    assert "actions:\n  show_cycles\n  program (when=Fpga)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "actions:\n" in out and "    show_cycles\n    program (when=Fpga)\n" in out
     assert (tmp_path / ".crossflow/work/show_cycles").exists()
     assert main(["gc"]) == 0 and not (tmp_path / ".crossflow/work").exists()
