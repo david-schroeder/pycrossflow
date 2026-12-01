@@ -1,7 +1,8 @@
 # pycrossflow v0.3 plan
 
-v0.3 addresses the problems that porting rvlab to v0.2 exposed (see
-`../rvlab-crossflow/COMPARISON.md`). Each item below gives the problem as it showed up in
+v0.3 addresses the problems that porting the RISC-V Lab flow
+(github.com/tub-msc/rvlab) to v0.2 exposed. That port isn't part of this repository; paths
+like `../rvlab-crossflow` below refer to it. Each item below gives the problem as it showed up in
 the port, the proposed change with its API, the spec sections it touches, and an estimate in
 core lines.
 
