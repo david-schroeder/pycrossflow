@@ -629,6 +629,7 @@ Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throug
 - **Graph.** Every stored artifact (its `latest` entry), re-planned dry so it shows as fresh or stale, plus the points of *watched requests*. An artifact that is stored but no longer produced at its point shows as `orphan`.
   - A watched request is a `get ...` or `do ...` line planned or started from the UI. Watched requests are kept in `<store>/web.json`.
   - While a job runs, its artifacts show as `queued`, `running` or `built`; failures stay marked until the job is cleared.
+  - Each node carries `uses`: `{key: [values]}` for the config it depends on, through its deps. That is every config read, the selected variant of each group whose fields it read, and the variant its rule's `when` selected (a read the id doesn't record). The UI filters and labels nodes by it.
 - **Commands.** The UI sends `xflow` command lines, parsed by the CLI's own parser: `get` and `do` run as background jobs in the server process (`--dry` only adds a watched request); `show`, `ls` and `gc` return their text output as a finished job. An action's `logged()`/`sh()` output goes to `<store>/work/<action>/action.log`.
 - **API.** `GET /api/describe`, `/api/state`, `/api/node?id=`, `/api/log?id=|job=&offset=`; `POST /api/command {line}`, `/api/unwatch {line}`, `/api/clear`, `/api/reload`.
 - The page is built from `webui/` (npm) into `pycrossflow/webui/` and committed, so installing pycrossflow needs no npm. The server listens on localhost by default, because the API can run any rule of the project.

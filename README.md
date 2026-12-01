@@ -230,6 +230,11 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
 - **Browse** (left) has search, status and kind filters, your watched requests, the selected
   artifact's details (config reads, files, deps, store entry, Build/Rebuild) and the
   project's declarations.
+  - **Variants and params** filters by the config artifacts depend on, through their deps and
+    defaults included: `cpu=picorv32` keeps everything built for picorv32, plus what doesn't
+    depend on the CPU at all (tick "also hide..." to drop those too).
+  - The **Filter** button above the graph shows how many filters are on. On a phone it opens
+    the same controls as a sheet.
 - **Output** (right) lists the jobs (builds, actions, commands) with their output, and follows
   the log of a running build.
 - **New request** and the **command line** under the graph take the same commands as `xflow`:
