@@ -36,7 +36,12 @@ class Infeasible(Exception):
 
 
 class CommandFailed(FlowError):
-    """A command run with `sh()` exited with a nonzero status."""
+    """A command run with `sh()` exited with a nonzero status (`.returncode`; `.output`:
+    the captured stdout, or None)."""
+
+    def __init__(self, msg: str, returncode: int = 1, output: str | None = None):
+        super().__init__(msg)
+        self.returncode, self.output = returncode, output
 
 
 class Blocked(FlowError):
@@ -128,21 +133,26 @@ def fields(a: Artifact) -> dict[str, Any]:
     return {n: a.__dict__[n] for n in a._fields()}
 
 
-def code_hash(fn: Callable) -> str:
-    """Hash of a function's source (decorators, comments and formatting excluded)."""
+def code_hash(obj: Any) -> str:
+    """Hash of a function's, class's or module's source (comments, formatting and the
+    decorators of a function or class excluded)."""
     try:
-        node = ast.parse(textwrap.dedent(inspect.getsource(fn))).body[0]
-        node.decorator_list = []  # type: ignore[attr-defined]
-        return H(ast.dump(node))
-    except Exception:
-        return H(marshal.dumps(fn.__code__).hex())
+        tree: Any = ast.parse(textwrap.dedent(inspect.getsource(obj)))
+        if not inspect.ismodule(obj):
+            tree = tree.body[0]
+            tree.decorator_list = []
+        return H(ast.dump(tree))
+    except (OSError, TypeError, SyntaxError, IndexError):
+        if not hasattr(obj, "__code__"):
+            raise FlowError(f"cannot read the source of {obj!r} (uses=)") from None
+        return H(marshal.dumps(obj.__code__).hex())
 
 
 class Rule:
     """A registered rule: plans one artifact kind, optionally only where `when` holds."""
 
     def __init__(self, fn: Callable, kind: type[Artifact], when: Any, version: Any,
-                 sticky: bool, resources: dict[str, int], name: str):
+                 sticky: bool, resources: dict[str, int], name: str, uses: Any = ()):
         if not (isinstance(kind, type) and issubclass(kind, Artifact)):
             raise FlowError(f"rule {name}: {kind!r} is not an Artifact subclass")
         self.fn, self.kind, self.version, self.sticky = fn, kind, version, sticky
@@ -151,7 +161,7 @@ class Rule:
         for w in self.when:
             if isinstance(w, type) and not issubclass(w, Group) or not callable(w):
                 raise FlowError(f"rule {name}: when={w!r} must be a variant class or a callable")
-        self.code = code_hash(fn)
+        self.code = H(code_hash(fn), [code_hash(u) for u in uses]) if uses else code_hash(fn)
 
     def applies(self, cfg: Config) -> bool:
         """Evaluate `when` (untracked) at `cfg`."""
@@ -234,13 +244,15 @@ class Ctx(TrackedView):
         dep = self.need(kind, overrides, **groups)
         return self._engine.wait(dep._node)  # type: ignore[attr-defined]
 
-    def files(self, *globs: str) -> list[Path]:
-        """Declare source files by glob (relative to the project root); returns sorted paths."""
+    def files(self, *globs: str, optional: bool = False) -> list[Path]:
+        """Declare source files by glob (relative to the project root); returns sorted absolute
+        paths. Patterns that match nothing print a warning unless `optional`."""
         self._guard("c.files()")
         root, found = self._engine.root, set()
         for g in globs:
-            hits = {Path(p) for p in glob.glob(str(root / g), recursive=True) if os.path.isfile(p)}
-            if not hits:
+            hits = {Path(os.path.normpath(p)) for p in glob.glob(str(root / g), recursive=True)
+                    if os.path.isfile(p)}
+            if not hits and not optional:
                 warn(f"c.files(): pattern {g!r} matches nothing")
             found |= hits
         self.globs += globs

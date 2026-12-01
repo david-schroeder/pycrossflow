@@ -1,9 +1,11 @@
 """The Flow object, project loading and the Python API."""
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import itertools
 import os
+import pkgutil
 import sys
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -13,6 +15,14 @@ from .engine import Engine, Node
 from .rules import Artifact, Outcome, Rule
 
 K = TypeVar("K", bound=Artifact)
+_loaded: list[str] = []   # project modules imported by the previous load()
+
+
+class Plan(list):
+    """A dry run: the planned nodes, dependencies first, plus `.rows`, one
+    `(point, node or None, artifact or Outcome)` per requested point."""
+
+    rows: list[tuple[Point, Node | None, Any]] = []
 
 
 class Flow:
@@ -43,16 +53,18 @@ class Flow:
         return self._schema
 
     def rule(self, kind: type[Artifact], *, when: Any = None, version: Any = 0, sticky: bool = False,
-             resources: dict[str, int] | None = None, name: str | None = None) -> Callable:
+             resources: dict[str, int] | None = None, name: str | None = None,
+             uses: list[Any] = ()) -> Callable:  # type: ignore[assignment]
         """Decorator registering a rule function that plans `kind` (see spec §4.2)."""
         def deco(fn: Callable) -> Callable:
             r = Rule(fn, kind, when, version, sticky, dict({"cpu": 1} if resources is None else resources),
-                     name or f"{fn.__module__}.{fn.__qualname__}")
+                     name or fn.__qualname__, uses)
             for res in r.resources:
                 if res not in self.resources:
                     raise FlowError(f"rule {r.name}: unknown resource {res!r}{suggest(res, self.resources)}")
             if any(x.name == r.name for x in self.rules):
-                raise FlowError(f"duplicate rule name {r.name!r}")
+                raise FlowError(f"duplicate rule name {r.name!r} (rules are named after their "
+                                "function; pass name= to tell them apart)")
             other = self.kinds.get(kind._xf_kind)
             if other is not None and other is not kind:
                 raise FlowError(f"kind name {kind._xf_kind!r} is used by {other.__name__} and {kind.__name__}")
@@ -118,42 +130,68 @@ class Flow:
             raise r.error()
         return r
 
-    def plan(self, kind: str | type[K], spec: dict[str, Any] | None = None, **opts: Any) -> list[Node]:
-        """Dry run: all nodes (dependencies first) with `.status` and planned `.action`."""
+    def plan(self, kind: str | type[K], spec: dict[str, Any] | None = None, **opts: Any) -> Plan:
+        """Dry run: all nodes (dependencies first) with `.status` and planned `.action`; `.rows`
+        gives the result or Outcome (with its reason) of every requested point."""
         points, _ = self.expand(spec)
         eng = Engine(self, dry=True, **opts)
-        eng.run(kind, points)
-        return eng.graph()
+        rows = eng.run(kind, points)
+        plan = Plan(eng.graph())
+        plan.rows = rows
+        return plan
 
 
 def find_project(start: Path | None = None) -> Path:
-    """Find crossflow.py by walking up from `start` (default: the current directory)."""
+    """Find crossflow.py or crossflow/__init__.py by walking up from `start` (default: cwd)."""
     d = (start or Path.cwd()).resolve()
     for c in [d, *d.parents]:
-        if (c / "crossflow.py").is_file():
-            return c / "crossflow.py"
-    raise FlowError("no crossflow.py found in the current directory or its parents (use -f PATH)")
+        for p in (c / "crossflow.py", c / "crossflow/__init__.py"):
+            if p.is_file():
+                return p
+    raise FlowError("no crossflow.py or crossflow/ package found in the current directory or "
+                    "its parents (use -f PATH)")
+
+
+def _from_python_installation(module: Any) -> bool:
+    f = getattr(module, "__file__", None)
+    prefixes = {sys.prefix, sys.base_prefix, sys.exec_prefix}
+    return f is None or any(Path(f).resolve().is_relative_to(Path(p).resolve()) for p in prefixes)
 
 
 def load(path: str | os.PathLike | None = None) -> Flow:
-    """Import the project file (found by walking up, or `path`) and return its `flow`.
+    """Import the project (found by walking up, or `path`) and return its `flow`.
 
-    The current directory changes to the project root, so relative paths in the project
-    (such as Axis domains) resolve against it.
+    The project is a file `crossflow.py` or a package `crossflow/`, whose submodules are all
+    imported. Modules the previous load() imported (except from the Python installation)
+    are imported afresh. The current directory changes to the project root, so relative
+    paths in the project (such as Axis domains) resolve against it.
     """
     p = Path(path).resolve() if path else find_project()
+    p = p / "__init__.py" if p.is_dir() else p
     if not p.is_file():
         raise FlowError(f"project file {p} not found")
-    os.chdir(p.parent)
-    if str(p.parent) not in sys.path:
-        sys.path.insert(0, str(p.parent))
-    spec = importlib.util.spec_from_file_location("crossflow", p)
+    package = p.name == "__init__.py"
+    root = p.parent.parent if package else p.parent
+    for m in _loaded:
+        sys.modules.pop(m, None)
+    before = set(sys.modules)
+    os.chdir(root)
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    spec = importlib.util.spec_from_file_location(
+        "crossflow", p, submodule_search_locations=[str(p.parent)] if package else None)
     mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
     sys.modules["crossflow"] = mod
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    try:
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        for info in pkgutil.walk_packages([str(p.parent)], "crossflow.") if package else []:
+            importlib.import_module(info.name)
+    finally:
+        _loaded[:] = [m for m in set(sys.modules) - before
+                      if not _from_python_installation(sys.modules[m])]
     flow = getattr(mod, "flow", None)
     if not isinstance(flow, Flow):
         raise FlowError(f"{p} must define a module-level `flow = Flow(...)`")
-    flow.root = p.parent
+    flow.root = root
     flow.schema()
     return flow

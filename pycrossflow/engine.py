@@ -44,7 +44,7 @@ def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None
             log.close()
     if p.returncode:
         raise CommandFailed(f"exit code {p.returncode}: {shlex.join(args)}"
-                            + (f" (log: {logp})" if logp else ""))
+                            + (f" (log: {logp})" if logp else ""), p.returncode, p.stdout)
     return p.stdout if capture else None
 
 

@@ -1,0 +1,230 @@
+"""v0.3 M2: API fixes (plan rows, optional globs, CommandFailed, uses=) and multi-module
+projects (rule names, package projects, reloading)."""
+import os
+import textwrap
+from pathlib import Path
+
+import pytest
+
+import pycrossflow
+from pycrossflow import Artifact, CommandFailed, Flow, FlowError, Params, sh
+from conftest import make_project
+
+
+def write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text))
+    return path
+
+
+def ids(flow, kind):
+    return {n.kind._xf_kind: (n.id, n.fp) for n in flow.plan(kind)}
+
+
+# ---- D: API fixes ----------------------------------------------------------------------------
+
+def test_plan_rows_carry_reasons(proj):
+    flow, ns = proj
+    plan = flow.plan(ns.ClosedBitstream, {"target": ["arty_a7", "sky130"]})
+    assert isinstance(plan, list) and all(hasattr(n, "status") for n in plan)   # as in v0.2
+    (p1, n1, r1), (p2, n2, r2) = plan.rows
+    assert r1.status == "pending" and "dynamic dependency" in r1.reason
+    assert n2 is None and r2.status == "n/a" and "when=Fpga" in r2.reason
+
+
+def test_files_optional_and_normalized(tmp_path, capsys):
+    flow = Flow()
+    flow.root = tmp_path / "proj"
+    flow.root.mkdir()
+    write(tmp_path / "shared/a.c", "x")
+
+    class F(Artifact):
+        files: list[Path]
+
+    @flow.rule(F)
+    def f(c):
+        got = c.files("../shared/*.c") + c.files("*.S", optional=True)
+        return lambda out: F(files=got)
+
+    (n,) = flow.plan(F)
+    assert n.paths == [tmp_path / "shared/a.c"]           # no "proj/../" in the path
+    assert "matches nothing" not in capsys.readouterr().err
+    assert list(n.file_hashes) == ["../shared/a.c"]
+
+
+def test_command_failed_carries_returncode_and_output():
+    with pytest.raises(CommandFailed) as e:
+        sh(["sh", "-c", "echo finding 1; echo finding 2; exit 4"], capture=True)
+    assert e.value.returncode == 4 and e.value.output == "finding 1\nfinding 2\n"
+    with pytest.raises(CommandFailed) as e:
+        sh(["false"])
+    assert e.value.returncode == 1 and e.value.output is None
+
+
+def test_uses_adds_helper_code_to_fp_only(tmp_path):
+    write(tmp_path / "helpers.py", """
+        def report(x):
+            return x + 1
+    """)
+    write(tmp_path / "crossflow.py", """
+        import helpers
+        from pycrossflow import Flow, Artifact
+
+        flow = Flow()
+
+        class A(Artifact):
+            x: int
+
+        class B(Artifact):
+            x: int
+
+        class C(Artifact):
+            x: int
+
+        @flow.rule(A, uses=[helpers.report])
+        def a(c):
+            return lambda out: A(x=helpers.report(1))
+
+        @flow.rule(B)
+        def b(c):
+            dep = c.need(A)
+            return lambda out: B(x=dep.x)
+
+        @flow.rule(C, uses=[helpers])
+        def cc(c):
+            return lambda out: C(x=0)
+    """)
+    flow = pycrossflow.load(tmp_path / "crossflow.py")
+    before = {k: ids(flow, k) for k in ("b", "c")}
+    write(tmp_path / "helpers.py", """
+        def report(x):
+            return x + 2   # changed
+    """)
+    flow = pycrossflow.load(tmp_path / "crossflow.py")
+    after = {k: ids(flow, k) for k in ("b", "c")}
+    for k, kinds in (("b", ("a", "b")), ("c", ("c",))):
+        for kind in kinds:
+            (i0, f0), (i1, f1) = before[k][kind], after[k][kind]
+            assert i0 == i1 and f0 != f1, kind                    # id kept, fp changed
+    with pytest.raises(FlowError, match="cannot read the source of 3"):
+        flow.rule(flow.kinds["a"], uses=[3], name="x")(lambda c: None)
+
+
+# ---- F: multi-module projects ------------------------------------------------------------------
+
+INDEX = """
+    from pycrossflow import Flow, Params, Artifact
+
+    flow = Flow()
+
+    @flow.config
+    class P(Params):
+        n: int = 1
+
+    class A(Artifact):
+        x: int
+
+    class B(Artifact):
+        x: int
+"""
+
+RULE_A = """
+    from crossflow import A, flow
+
+    @flow.rule(A)
+    def make_a(c):
+        n = c["p.n"]
+        return lambda out: A(x=n)
+"""
+
+RULE_B = """
+    import os
+    from crossflow import A, B, flow
+
+    VERSION = os.environ.get("XF_RULE_B_VERSION", "1")
+
+    @flow.rule(B, version=VERSION)
+    def make_b(c):
+        a = c.need(A)
+        return lambda out: B(x=a.x)
+"""
+
+
+def package(tmp_path, **modules):
+    write(tmp_path / "crossflow/__init__.py", INDEX)
+    for name, text in modules.items():
+        write(tmp_path / f"crossflow/{name}.py", text)
+    return tmp_path / "crossflow"
+
+
+def test_rule_names_are_function_names(proj):
+    flow, ns = proj
+    assert {r.name for r in flow.rules} >= {"make_project.<locals>.filelist",
+                                            "make_project.<locals>.implement"}
+    f = Flow()
+
+    class A(Artifact):
+        x: int
+
+    f.rule(A, name="first")(lambda c: None)
+    with pytest.raises(FlowError, match=r"duplicate rule name '.*<lambda>' \(rules are named after their function; pass name="):
+        f.rule(A)(lambda c: None)
+        f.rule(A)(lambda c: None)
+
+
+def test_package_project_imports_all_submodules(tmp_path, monkeypatch):
+    package(tmp_path, a=RULE_A, b=RULE_B)            # nobody imports crossflow.a or .b
+    (tmp_path / "sub/dir").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "sub/dir")
+    flow = pycrossflow.load()                        # found by walking up
+    assert flow.root == tmp_path and os.getcwd() == str(tmp_path)
+    assert {r.name: r.fn.__module__ for r in flow.rules} == {"make_a": "crossflow.a",
+                                                             "make_b": "crossflow.b"}
+    assert flow.plan("b").rows[0][1] is not None
+
+
+def test_moving_a_rule_between_modules_keeps_ids(tmp_path):
+    pkg = package(tmp_path, a=RULE_A, b=RULE_B)
+    before = ids(pycrossflow.load(pkg), "b")
+    (pkg / "a.py").unlink()                          # make_a moves into b.py
+    write(pkg / "b.py", textwrap.dedent(RULE_B) + textwrap.dedent(RULE_A).replace("from crossflow import A, flow", ""))
+    after = ids(pycrossflow.load(pkg), "b")
+    assert before == after
+
+
+def test_reload_reimports_project_modules(tmp_path, monkeypatch):
+    pkg = package(tmp_path, a=RULE_A, b=RULE_B)
+    monkeypatch.setenv("XF_RULE_B_VERSION", "1")
+    v1 = ids(pycrossflow.load(pkg), "b")["b"][0]
+    monkeypatch.setenv("XF_RULE_B_VERSION", "2")
+    flow = pycrossflow.load(pkg)                     # crossflow.b runs again, on the new flow
+    assert [r.version for r in flow.rules if r.name == "make_b"] == ["2"]
+    assert ids(flow, "b")["b"][0] != v1
+
+
+def test_reload_reimports_helpers_outside_the_project(tmp_path, monkeypatch):
+    write(tmp_path / "lib/xf_helper_mod.py", "VALUE = 1\n")
+    write(tmp_path / "proj/crossflow.py", """
+        import sys
+        sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent.parent / "lib"))
+        import xf_helper_mod
+        from pycrossflow import Flow, Artifact
+        flow = Flow()
+
+        class A(Artifact):
+            x: int
+
+        @flow.rule(A, version=xf_helper_mod.VALUE)
+        def a(c):
+            return lambda out: A(x=1)
+    """)
+    assert pycrossflow.load(tmp_path / "proj/crossflow.py").rules[0].version == 1
+    write(tmp_path / "lib/xf_helper_mod.py", "VALUE = 2  # edited\n")   # new size: no stale .pyc
+    assert pycrossflow.load(tmp_path / "proj/crossflow.py").rules[0].version == 2
+
+
+def test_single_file_and_package_are_ambiguous_only_by_order(tmp_path, monkeypatch):
+    write(tmp_path / "crossflow.py", INDEX)
+    package(tmp_path / "inner")
+    monkeypatch.chdir(tmp_path / "inner")
+    assert pycrossflow.load().root == tmp_path / "inner"   # nearest project wins
