@@ -33,6 +33,7 @@ class Flow:
         caller = sys._getframe(1).f_globals.get("__file__")
         self.root = Path(caller).resolve().parent if caller else Path.cwd()
         self.rules: list[Rule] = []
+        self.actions: dict[str, Rule] = {}
         self.kinds: dict[str, type[Artifact]] = {}
         self._configs: list[type] = []
         self._schema: Schema | None = None
@@ -74,15 +75,40 @@ class Flow:
             return fn
         return deco
 
+    def action(self, fn: Callable | None = None, *, when: Any = None,
+               name: str | None = None) -> Callable:
+        """Decorator registering an action: a rule without an artifact (spec §4.8).
+
+        Its plan declares deps like a rule's; its `run(work)` runs in the calling thread once
+        they are built, with an empty working directory. Nothing is stored.
+        """
+        def deco(fn: Callable) -> Callable:
+            a = Rule(fn, None, when, 0, False, {}, name or fn.__name__)
+            if a.name in self.actions:
+                raise FlowError(f"duplicate action name {a.name!r}")
+            self.actions[a.name] = a
+            return fn
+        return deco(fn) if fn else deco
+
+    def action_named(self, name: str) -> Rule:
+        """The action called `name`."""
+        if name not in self.actions:
+            hint = f"; {name!r} is a kind, use `xflow get {name}`" if name in self.kinds else ""
+            raise FlowError(f"unknown action {name!r}{suggest(name, self.actions)}{hint}; "
+                            f"actions: {', '.join(self.actions) or '(none)'}")
+        return self.actions[name]
+
     def kind(self, k: str | type[K]) -> type[K]:
         """Resolve a kind name or class to a registered kind."""
-        if isinstance(k, str):
-            if k not in self.kinds:
-                raise FlowError(f"unknown kind {k!r}{suggest(k, self.kinds)}; kinds: {', '.join(self.kinds)}")
+        if isinstance(k, str) and k in self.kinds:
             return self.kinds[k]  # type: ignore[return-value]
-        if self.kinds.get(getattr(k, "_xf_kind", None)) is not k:
-            raise FlowError(f"no rule produces {getattr(k, '__name__', k)!r}")
-        return k
+        if not isinstance(k, str) and self.kinds.get(getattr(k, "_xf_kind", None)) is k:
+            return k
+        if k in self.actions or any(a.fn is k for a in self.actions.values()):
+            raise FlowError(f"{getattr(k, '__name__', k)!r} is an action; actions can't be dependencies")
+        if isinstance(k, str):
+            raise FlowError(f"unknown kind {k!r}{suggest(k, self.kinds)}; kinds: {', '.join(self.kinds)}")
+        raise FlowError(f"no rule produces {getattr(k, '__name__', k)!r}")
 
     def rules_for(self, kind: type[Artifact]) -> list[Rule]:
         """Rules producing `kind`."""
@@ -139,6 +165,22 @@ class Flow:
         plan = Plan(eng.graph())
         plan.rows = rows
         return plan
+
+
+    def do(self, name: str, overrides: dict[str, Any] | None = None, *, dry: bool = False,
+           **opts: Any) -> Any:
+        """Run action `name` at one point: build what it needs, then return what its run
+        returns. With `dry=True`, return the Plan of what it needs instead.
+
+        Options: `stale=`, `force=`, `jobs=`.
+        """
+        action, p = self.action_named(name), self.schema().point(overrides or {})
+        self.schema().flatten(p)
+        eng = Engine(self, dry=dry, **opts)
+        run = eng.action(action, p)
+        if dry:
+            return Plan(eng.graph())
+        return run(eng.store.work(action.name))
 
 
 def find_project(start: Path | None = None) -> Path:

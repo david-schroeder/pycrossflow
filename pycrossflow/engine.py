@@ -222,15 +222,35 @@ class Engine:
             raise FlowError(f"rules {', '.join(r.name for r in ok)} all produce {kind._xf_kind} at "
                             f"{point}; make their `when` conditions disjoint")
         ctx = Ctx(self, point, cfg)
+        node = Node(kind, ok[0], point, ctx, self._call_plan(ok[0], ctx))
+        with self.lock:
+            return self.nodes.setdefault(node.id, node)
+
+    @staticmethod
+    def _call_plan(rule: Any, ctx: Ctx) -> Callable:
         try:
-            run = ok[0].fn(ctx)
+            run = rule.fn(ctx)
         finally:
             ctx._sealed = True
         if not callable(run):
-            raise FlowError(f"rule {ok[0].name}: plan must return the run callable, got {run!r}")
-        node = Node(kind, ok[0], point, ctx, run)
-        with self.lock:
-            return self.nodes.setdefault(node.id, node)
+            raise FlowError(f"{rule.name}: plan must return the run callable, got {run!r}")
+        return run
+
+    def action(self, action: Any, point: Point) -> Callable:
+        """Plan `action` at `point` and build its deps; return its run callable."""
+        cfg = self.schema.flatten(point)
+        if not action.applies(cfg):
+            raise NotApplicable(f"action {action.describe()} does not apply at {point}")
+        ctx = Ctx(self, point, cfg)
+        run = self._call_plan(action, ctx)
+        for f in [self.ensure(d) for d in ctx.deps]:
+            f.result()
+        for d in ctx.deps:
+            r = d.result
+            if isinstance(r, Outcome) and r.status != "pending":
+                raise (Infeasible if r.status == "infeasible" else Blocked)(
+                    f"{d.name} {r.status}: {r.reason}")
+        return run
 
     def wait(self, node: Node) -> Artifact:
         """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""

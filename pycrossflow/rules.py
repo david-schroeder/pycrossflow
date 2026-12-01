@@ -149,11 +149,12 @@ def code_hash(obj: Any) -> str:
 
 
 class Rule:
-    """A registered rule: plans one artifact kind, optionally only where `when` holds."""
+    """A registered rule: plans one artifact kind (none for an action), optionally only where
+    `when` holds."""
 
-    def __init__(self, fn: Callable, kind: type[Artifact], when: Any, version: Any,
+    def __init__(self, fn: Callable, kind: type[Artifact] | None, when: Any, version: Any,
                  sticky: bool, resources: dict[str, int], name: str, uses: Any = ()):
-        if not (isinstance(kind, type) and issubclass(kind, Artifact)):
+        if kind is not None and not (isinstance(kind, type) and issubclass(kind, Artifact)):
             raise FlowError(f"rule {name}: {kind!r} is not an Artifact subclass")
         self.fn, self.kind, self.version, self.sticky = fn, kind, version, sticky
         self.resources, self.name = resources, name

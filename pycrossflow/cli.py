@@ -13,7 +13,7 @@ from typing import Any
 from .config import ConfigError, FlowError, Schema, is_container, strip_optional, tname
 from .engine import Engine, Node
 from .flow import Flow, load
-from .rules import Artifact, Outcome, fields
+from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
 from .store import Store
 
 _CWD = os.getcwd()
@@ -99,6 +99,23 @@ def _table(rows: list[list[str]]) -> str:
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
 
 
+def _graph(eng: Engine) -> None:
+    print(_table([["kind", "id", "status", "point"]] + [
+        [n.kind._xf_kind, n.id[:12], _status(n, n.result, True), str(n.point)] for n in eng.graph()]))
+
+
+def _summary(eng: Engine) -> list[Node]:
+    """Print the build summary to stderr; return the failed or blocked nodes."""
+    counts = {s: sum(n.final() == s for n in eng.graph())
+              for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}
+    print("summary: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v or k == "built"),
+          file=sys.stderr)
+    bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")]
+    for n in bad:
+        print(f"  {n.final()}: {n.name}: {n.result.reason}", file=sys.stderr)  # type: ignore[union-attr]
+    return bad
+
+
 def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow get`: build (or with --dry, plan) KIND at every requested point."""
     kind = flow.kind(a.kind)
@@ -108,8 +125,7 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
     with _results_only_on_stdout():
         rows = eng.run(kind, points)
     if a.dry:
-        print(_table([["kind", "id", "status", "point"]] + [
-            [n.kind._xf_kind, n.id[:12], _status(n, n.result, True), str(n.point)] for n in eng.graph()]))
+        _graph(eng)
         print()
     if a.json:
         print(json.dumps([{"point": p.recipe(), "status": _status(n, r, a.dry),
@@ -130,16 +146,35 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
                 if link.is_symlink():
                     link.unlink()
                 link.symlink_to(r.out)
-    bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")]
+    bad = [] if a.dry else _summary(eng)
     bad_rows = [r for _, n, r in rows if n is None and r.status in ("failed", "blocked")]
-    if not a.dry:
-        counts = {s: sum(n.final() == s for n in eng.graph())
-                  for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}
-        print("summary: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v or k == "built"),
-              file=sys.stderr)
-        for n in bad:
-            print(f"  {n.final()}: {n.name}: {n.result.reason}", file=sys.stderr)  # type: ignore[union-attr]
     return 1 if bad or bad_rows else 0
+
+
+def cmd_do(flow: Flow, a: argparse.Namespace) -> int:
+    """`xflow do`: build what an action needs, then run it (with --dry, show the plan)."""
+    action = flow.action_named(a.action)
+    points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
+    if len(points) != 1:
+        raise FlowError(f"an action takes one point, got {len(points)} (swept: {', '.join(swept)})")
+    eng = Engine(flow, stale=a.stale, force=[k for k in (a.force or "").split(",") if k],
+                 jobs=a.jobs, dry=a.dry)
+    try:
+        with _results_only_on_stdout():
+            run = eng.action(action, points[0])
+    except (NotApplicable, Infeasible, Blocked) as e:
+        status = {NotApplicable: "n/a", Infeasible: "infeasible"}.get(type(e), "blocked")
+        if not a.dry:
+            _summary(eng)
+        print(f"{status}: {e}; action {action.name} did not run", file=sys.stderr)
+        return 1
+    if a.dry:
+        _graph(eng)
+        return 0
+    if eng.graph():
+        _summary(eng)
+    run(eng.store.work(action.name))
+    return 0
 
 
 def _tree(n: Node, depth: int) -> None:
@@ -198,6 +233,8 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
     for r in flow.rules:
         res = ", ".join(f"{k}={v}" for k, v in r.resources.items())
         print(f"  {r.describe()} -> {r.kind._xf_kind}{'  sticky' if r.sticky else ''}  [{res}]")
+    if flow.actions:
+        print("actions:\n" + "\n".join(f"  {x.describe()}" for x in flow.actions.values()))
     print("resources: " + ", ".join(f"{k}={v}" for k, v in flow.resources.items()))
     return 0
 
@@ -219,15 +256,17 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="xflow", parents=[common(None)],
                                  description="pycrossflow: parameter-space design flows")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, help_ in (("get", "build artifacts"), ("show", "inspect one artifact")):
+    for name, target, help_ in (("get", "kind", "build artifacts"), ("show", "kind", "inspect one artifact"),
+                                ("do", "action", "build what an action needs, then run it")):
         p = sub.add_parser(name, parents=[common(argparse.SUPPRESS)], help=help_)
-        p.add_argument("kind")
+        p.add_argument(target)
         p.add_argument("assign", nargs="*", help="group=variant, key=v, key=a,b, key=*, key:=JSON")
+    for g in (sub.choices["get"], sub.choices["do"]):
+        g.add_argument("--dry", action="store_true", help="show the plan without building")
+        g.add_argument("--stale", choices=("auto", "reuse", "rebuild"), default="auto")
+        g.add_argument("--force", metavar="K1,K2", help="rebuild these kinds even when fresh")
+        g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
     g = sub.choices["get"]
-    g.add_argument("--dry", action="store_true", help="show the plan without building")
-    g.add_argument("--stale", choices=("auto", "reuse", "rebuild"), default="auto")
-    g.add_argument("--force", metavar="K1,K2", help="rebuild these kinds even when fresh")
-    g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
     g.add_argument("--link", metavar="DIR", help="symlink results to DIR/<k=v,...>")
     g.add_argument("--json", action="store_true", help="print results as JSON")
     sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations")
@@ -239,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         a.link = os.path.abspath(a.link)
     try:
         flow = load(a.file and os.path.abspath(a.file))
-        return {"get": cmd_get, "show": cmd_show, "ls": cmd_ls, "gc": cmd_gc}[a.cmd](flow, a)
+        return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "gc": cmd_gc}[a.cmd](flow, a)
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

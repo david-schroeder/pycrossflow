@@ -134,8 +134,16 @@ class Store:
         shutil.move(str(out), dest)
         return dest
 
+    def work(self, name: str) -> Path:
+        """An empty working directory for action `name`: `<base>/work/<name>/`."""
+        d = self.base / "work" / name
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True)
+        return d
+
     def gc(self) -> tuple[int, int]:
-        """Mark-and-sweep: keep entries reachable from `latest` via meta.json deps; clear failed/.
+        """Mark-and-sweep: keep entries reachable from `latest` via meta.json deps; clear
+        failed/ and work/.
 
         Returns (kept, removed) entry counts.
         """
@@ -162,4 +170,5 @@ class Store:
             if empty:
                 shutil.rmtree(d)
         shutil.rmtree(self.base / "failed", ignore_errors=True)
+        shutil.rmtree(self.base / "work", ignore_errors=True)
         return len(keep), removed
