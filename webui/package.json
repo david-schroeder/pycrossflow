@@ -1,0 +1,22 @@
+{
+  "name": "pycrossflow-webui",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Optional web UI for pycrossflow (xflow web). Built into ../pycrossflow/webui/.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "build:demo": "tsc --noEmit && vite build --mode demo",
+    "e2e": "node e2e/check.cjs"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "3.1.4",
+    "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  }
+}
