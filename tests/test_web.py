@@ -208,3 +208,16 @@ def test_built_page_is_complete():
     index = (STATIC / "index.html").read_text()
     refs = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', index)
     assert len(refs) == 2 and all((STATIC / r).is_file() for r in refs)
+
+
+def test_uses_are_transitive_and_include_when_selections(app):
+    wait(app, app.command("get cycles cpu=picorv32,turvo32 exec=verilator,iss sw.bench=median")["job"])
+    st = app.state()
+    elf = by_kind(st, "elf")[0]
+    assert elf["uses"]["sw.bench"] == ["median"] and "cpu.top" not in elf["uses"]   # elf ignores the cpu
+    cyc = {(n["uses"]["exec"][0], tuple(n["uses"].get("cpu.top", []))): n for n in by_kind(st, "cycles")}
+    assert set(cyc) == {("verilator", ("picorv32",)), ("verilator", ("turvo32_top",)), ("iss", ())}
+    assert cyc[("iss", ())]["uses"]["sw.isa"] == ["rv32imc"]          # through the iss simulator
+    assert {"cpu.icache", "sw.flags", "exec"} <= set(cyc[("verilator", ("picorv32",))]["uses"])
+    assert cyc[("verilator", ("picorv32",))]["uses"]["cpu"] == ["picorv32"]   # the variant, by name
+    assert "cpu" not in elf["uses"] and "cpu" not in cyc[("iss", ())]["uses"]
