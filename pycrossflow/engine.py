@@ -331,7 +331,8 @@ class Engine:
         if self.dry:
             return Outcome("pending", "would be built")
         fut = self.executor.submit(lambda: self._build(node), node.rule.resources)
-        fut.add_done_callback(lambda f: self._finish(node, f.result()))
+        fut.add_done_callback(lambda f: self._finish(node, f.result() if f.exception() is None else
+                                                     Outcome("failed", f"{type(f.exception()).__name__}: {f.exception()}")))
         return None
 
     def _build(self, node: Node) -> Artifact | Outcome:
@@ -354,7 +355,7 @@ class Engine:
                     result.out = out
                 except Infeasible as e:
                     result = Outcome("infeasible", e.reason)
-                except Exception as e:
+                except BaseException as e:  # sys.exit() in a rule fails it like any error
                     with open(out / "crossflow.log", "a") as f:
                         f.write(traceback.format_exc())
                     tail = (out / "crossflow.log").read_text(errors="replace").splitlines()[-20:]
