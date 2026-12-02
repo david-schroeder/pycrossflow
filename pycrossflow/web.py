@@ -11,7 +11,9 @@ orphaned) plus the requests made from the UI ("watched" requests, kept in
 from __future__ import annotations
 
 import contextlib
+import html
 import io
+import os
 import json
 import mimetypes
 import re
@@ -23,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote as _quote, urlparse
 
 from . import cli
 from .config import FlowError, say
@@ -366,17 +368,28 @@ class App:
             "deps": [{"id": d.id, "kind": d.kind._xf_kind} for d in n.deps] if n else
                     [{"id": d["id"], "kind": d["kind"]} for d in meta.get("deps", [])],
             "built": {k: meta[k] for k in ("start", "seconds", "host", "pycrossflow") if k in meta},
-            "fields": None, "infeasible": None, "log": self._log_path(id) is not None}
+            "fields": None, "paths": [], "infeasible": None, "log": self._log_path(id) is not None}
         kind = n.kind if n is not None else self.flow.kinds.get(meta.get("kind", ""))
         res = self.store.load(kind, id, fp) if fp and kind else None
         if isinstance(res, Artifact):
             out["fields"] = fields(res)
+            out["paths"] = sorted(set(_paths(out["fields"])))   # which field values are paths
         elif isinstance(res, Outcome):
             out["infeasible"] = res.reason
         elif fp:   # the kind changed or is gone: show the stored fields as they are
             with contextlib.suppress(OSError, ValueError, KeyError):
                 out["fields"] = json.loads((self.store.dir / id / fp / "result.json").read_text())["fields"]
         return out
+
+    def file(self, path: str) -> Path:
+        """A file or directory the UI may open: one inside the project or its store (`..` and
+        all; symbolic links in there are followed, being the project's own)."""
+        p = Path(os.path.normpath(Path(path) if Path(path).is_absolute() else self.flow.root / path))
+        if not any(p.is_relative_to(os.path.normpath(r)) for r in (self.flow.root, self.store.base)):
+            raise PermissionError(f"{path} is outside the project")
+        if not p.exists():
+            raise FileNotFoundError(f"{path} does not exist")
+        return p
 
     def _log_path(self, id: str) -> Path | None:
         for job in reversed(list(self.jobs)):
@@ -423,9 +436,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args: Any) -> None:
         pass
 
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
+    def _send(self, code: int, body: bytes, ctype: str, sandbox: bool = False) -> None:
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        if sandbox:
+            self.send_header("Content-Security-Policy", "sandbox")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -441,6 +456,46 @@ class Handler(BaseHTTPRequestHandler):
             code, data = 500, {"error": f"{type(e).__name__}: {e}"}
         self._send(code, json.dumps(data, default=str).encode(), "application/json")
 
+    def _file(self, path: str) -> None:
+        """A project file in a browser tab: text as plain text, other types as the browser
+        shows them, directories as a list of links. HTML, SVG and XML are sandboxed (no scripts,
+        no access to the API), since a project's pages are not the UI's."""
+        try:
+            p = self.app.file(path)
+        except PermissionError as e:
+            return self._send(403, str(e).encode(), "text/plain; charset=utf-8")
+        except (FileNotFoundError, OSError) as e:
+            return self._send(404, str(e).encode(), "text/plain; charset=utf-8")
+        if p.is_dir():
+            link = lambda q, name: f'<li><a href="?path={html.escape(_quote(str(q)))}">{html.escape(name)}</a></li>'
+            items = [link(c, c.name + ("/" if c.is_dir() else "")) for c in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name))]
+            up = [link(p.parent, "../")] if p != self.app.flow.root else []
+            body = (f"<!doctype html><meta charset=utf-8><title>{html.escape(p.name)}/</title>"
+                    f"<style>body{{font:14px ui-monospace,monospace;margin:24px}}li{{margin:3px 0}}</style>"
+                    f"<h3>{html.escape(str(p))}</h3><ul>{''.join(up + items) or '<li>empty</li>'}</ul>")
+            return self._send(200, body.encode(), "text/html; charset=utf-8", sandbox=True)
+        ctype = mimetypes.guess_type(p.name)[0]
+        with p.open("rb") as f:
+            head = f.read(8192)
+        textual = b"\0" not in head and _utf8(head)
+        if ctype is None or (ctype.startswith("text/") and ctype not in ("text/html", "text/css")) or \
+                ctype in ("application/json", "application/xml", "application/x-sh") and textual:
+            ctype = "text/plain; charset=utf-8" if textual else "application/octet-stream"
+        elif ctype == "text/html":
+            ctype = "text/html; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(p.stat().st_size))
+        self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{_quote(p.name)}")
+        if ctype.split(";")[0] in ("text/html", "image/svg+xml", "application/xhtml+xml", "application/xml", "text/xml"):
+            self.send_header("Content-Security-Policy", "sandbox")   # active content: no scripts
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with p.open("rb") as f:
+            while chunk := f.read(1 << 16):
+                self.wfile.write(chunk)
+
     def do_GET(self) -> None:
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -451,6 +506,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/node": lambda: app.node(q["id"]),
             "/api/log": lambda: app.log(q.get("id"), q.get("job"), int(q.get("offset", "0"))),
         }
+        if u.path == "/api/file":
+            return self._file(q.get("path", ""))
         if u.path in routes:
             return self._api(routes[u.path])
         if u.path.startswith("/api/"):
@@ -480,6 +537,25 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in routes:
             return self._api(routes[self.path])
         self._send(404, b'{"error": "no such endpoint"}', "application/json")
+
+
+def _paths(v: Any) -> list[str]:
+    """The paths in a field value (Path, list[Path], dict[str, Path], nested)."""
+    if isinstance(v, Path):
+        return [str(v)]
+    if isinstance(v, (list, tuple)):
+        return [p for x in v for p in _paths(x)]
+    if isinstance(v, dict):
+        return [p for x in v.values() for p in _paths(x)]
+    return []
+
+
+def _utf8(b: bytes) -> bool:
+    try:
+        b.decode()
+        return True
+    except UnicodeDecodeError as e:   # cut off mid-character at the end of the sample is fine
+        return e.start >= len(b) - 3
 
 
 def server(flow: Flow, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:

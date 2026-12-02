@@ -446,6 +446,20 @@ earlier number is given.
     - The engine's planning thread pool was left alone. For dry runs one thread is twice as fast
       on small rules, but planning can be I/O-bound (globbing and hashing large trees), where the
       pool helps.
+102. **Paths open in a new tab, served only from the project and its store.**
+    - The server marks which field values are paths, since JSON turns a `Path` into a string.
+    - `/api/file` refuses anything outside the project root and the store (`..` normalized;
+      symbolic links inside are followed, being the project's own). An artifact pointing at,
+      say, a tool under `/opt` isn't opened.
+    - Text goes out as `text/plain`, whatever its extension, so `.sv` or `.log` files show
+      instead of downloading.
+    - HTML, SVG and XML get `Content-Security-Policy: sandbox`. They render, but can't run
+      scripts against the UI's API, which can start builds. PDFs and images aren't sandboxed,
+      since Chrome won't show a sandboxed PDF.
+103. **A node and its popover hover as one.** Leaving the node starts a 300 ms grace period; the
+    pointer reaching the popover cancels it. So the popover's links can be clicked and a long
+    one scrolled, and moving to another node switches at once. Popovers also stay below the
+    toolbar.
 
 ## Proposed
 

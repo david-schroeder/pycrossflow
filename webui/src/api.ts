@@ -92,6 +92,7 @@ export interface NodeDetail {
   deps: { id: string; kind: string }[]
   built: { start?: number; seconds?: number; host?: string }
   fields: Record<string, unknown> | null
+  paths?: string[]   // the field values that are paths
   infeasible: string | null
   log: boolean
 }
@@ -105,6 +106,11 @@ export interface LogChunk {
 }
 
 export const DEMO = import.meta.env.MODE === 'demo'
+
+/** Where the server shows a project file in a browser tab (none in the demo). */
+export function fileUrl(path: string): string | null {
+  return DEMO ? null : `api/file?path=${encodeURIComponent(path)}`
+}
 
 interface DemoData {
   describe: Describe
