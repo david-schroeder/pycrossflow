@@ -123,7 +123,7 @@ async function demoGet(path: string): Promise<unknown> {
   const q = (k: string) => u.searchParams.get(k) ?? ''
   switch (u.pathname) {
     case '/api/describe': return d.describe
-    case '/api/state': return d.state
+    case '/api/state': return structuredClone(d.state)   // a new object per poll, like the server's   // a new object per poll, like the server's
     case '/api/node':
       if (!d.nodes[q('id')]) throw new Error('not in the demo snapshot')
       return d.nodes[q('id')]
@@ -136,11 +136,19 @@ async function demoGet(path: string): Promise<unknown> {
   throw new Error(`no demo data for ${u.pathname}`)
 }
 
+// the last state response: an identical one returns the same object, so nothing re-renders
+let lastState: { text: string; value: unknown } | null = null
+
 async function get<T>(path: string): Promise<T> {
   if (DEMO) return (await demoGet(path)) as T
   const r = await fetch(path)
-  const body = await r.json().catch(() => ({ error: r.statusText }))
+  const text = await r.text()
+  const isState = path.startsWith('api/state')
+  if (r.ok && isState && lastState?.text === text) return lastState.value as T
+  let body: any
+  try { body = JSON.parse(text) } catch { body = { error: r.statusText } }
   if (!r.ok) throw new Error(body.error ?? r.statusText)
+  if (isState) lastState = { text, value: body }
   return body as T
 }
 
@@ -154,7 +162,7 @@ async function post<T>(path: string, body: unknown = {}): Promise<T> {
 
 export const api = {
   describe: () => get<Describe>('api/describe'),
-  state: () => get<State>('api/state'),
+  state: (fresh = false) => get<State>(fresh ? 'api/state?fresh=1' : 'api/state'),
   node: (id: string) => get<NodeDetail>(`api/node?id=${encodeURIComponent(id)}`),
   log: (target: { id?: string; job?: number }, offset: number) =>
     get<LogChunk>(target.job !== undefined
