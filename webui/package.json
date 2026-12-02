@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "build:demo": "tsc --noEmit && vite build --mode demo",
-    "e2e": "node e2e/check.cjs"
+    "e2e": "node e2e/check.cjs",
+    "perf": "vite build --mode demo && python3 scripts/synth.py 3000 dist-big/sweep/demo.json && python3 scripts/synth.py 3000 dist-big/deep/demo.json --deep && node e2e/perf.cjs dist-big/sweep && node e2e/perf.cjs dist-big/deep"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.4",

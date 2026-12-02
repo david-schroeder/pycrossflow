@@ -241,6 +241,8 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
   `get ... [--dry]`, `do ...`, `show`, `ls`, `gc`.
 
 Panes resize and collapse. On a phone they become tabs, and light and dark mode both work.
+Graphs of thousands of artifacts stay smooth: only what's on screen is drawn, and zoomed out
+the nodes become coloured blocks by status.
 The page is prebuilt into the package; its sources live in [webui/](webui/README.md) and
 need npm only to change it. The server is `pycrossflow/web.py`, standard library only, and
 lies outside the core's line budget.

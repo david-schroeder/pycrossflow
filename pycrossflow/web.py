@@ -33,6 +33,8 @@ from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
 from .store import Store
 
 STATIC = Path(__file__).parent / "webui"
+# seconds an idle page's polls reuse the last plan of the stored artifacts (see App.state)
+REPLAN = 30
 LOG_CHUNK = 256 * 1024
 
 
@@ -70,6 +72,8 @@ class App:
         self.jobs: list[Job] = []
         self.nodes: dict[str, Node] = {}
         self.orphans: dict[str, dict[str, Any]] = {}
+        # the last plan of stored + watched nodes, with its key and time (see state())
+        self.planned: tuple[Any, float, list[dict[str, Any]], dict[str, dict[str, list[Any]]], set[str]] | None = None
         self.watch_file = self.store.base / "web.json"
         try:
             self.requests: list[str] = json.loads(self.watch_file.read_text())["requests"]
@@ -199,24 +203,23 @@ class App:
 
     # ---- state -----------------------------------------------------------------------------
 
-    def state(self) -> dict[str, Any]:
-        """Nodes (stored + watched), their statuses (live for running jobs), requests and jobs."""
+    def state(self, fresh: bool = False) -> dict[str, Any]:
+        """Nodes (stored + watched), their statuses (live for running jobs), requests and jobs.
+
+        Planning every stored artifact takes a while for thousands of them (about a second per
+        2500 small ones), and the page polls. So the last plan is reused unless the requests, the
+        job list or the project changed, it's older than REPLAN seconds while no job runs (so
+        builds from a terminal and edited inputs show up), or `fresh` asks for a new one (the
+        page's refresh button, and coming back to the page). While a job runs, its own engine
+        gives the statuses that change."""
         with self.lock:
-            eng, stored = Engine(self.flow, dry=True), self._stored()
-            by_kind: dict[Any, list] = {}
-            for meta in stored.values():
-                try:
-                    p = self.flow.schema().point(meta["point"])
-                    self.flow.schema().flatten(p)
-                    by_kind.setdefault(self.flow.kind(meta["kind"]), []).append(p)
-                except Exception:
-                    pass   # its kind or keys no longer exist: shown as an orphan
-            for kind, points in by_kind.items():
-                eng.run(kind, points)
-            requests = [self._plan_request(eng, line) for line in self.requests]
-            self.nodes = {n.id: n for n in eng.graph()}
-            self.orphans = {i: m for i, m in stored.items() if i not in self.nodes}
-            live, uses = self._live(), self._uses()
+            busy = any(j.status == "running" for j in self.jobs)
+            key = (id(self.flow), tuple(self.requests), tuple((j.n, j.status) for j in self.jobs))
+            p = self.planned
+            if fresh or not p or p[0] != key or (not busy and time.monotonic() - p[1] > REPLAN):
+                self.planned = p = (key, time.monotonic(), *self._plan_all())
+            _, _, requests, uses, stored = p
+            live = self._live()
             nodes = [self._node(n, live.get(n.id), n.id in stored) for n in self.nodes.values()]
             nodes += [{"id": i, "kind": m["kind"], "point": m["point"], "status": "orphan",
                        "reason": "stored, but the current flow no longer produces it at its point",
@@ -228,7 +231,25 @@ class App:
                                 "store": str(self.store.base)},
                     "nodes": nodes, "requests": requests,
                     "jobs": [j.json() for j in self.jobs][::-1],
-                    "busy": any(j.status == "running" for j in self.jobs)}
+                    "busy": busy}
+
+    def _plan_all(self) -> tuple[list[dict[str, Any]], dict[str, dict[str, list[Any]]], set[str]]:
+        """Plan the stored artifacts (dry) and the watched requests; sets nodes and orphans."""
+        eng, stored = Engine(self.flow, dry=True), self._stored()
+        by_kind: dict[Any, list] = {}
+        for meta in stored.values():
+            try:
+                p = self.flow.schema().point(meta["point"])
+                self.flow.schema().flatten(p)
+                by_kind.setdefault(self.flow.kind(meta["kind"]), []).append(p)
+            except Exception:
+                pass   # its kind or keys no longer exist: shown as an orphan
+        for kind, points in by_kind.items():
+            eng.run(kind, points)
+        requests = [self._plan_request(eng, line) for line in self.requests]
+        self.nodes = {n.id: n for n in eng.graph()}
+        self.orphans = {i: m for i, m in stored.items() if i not in self.nodes}
+        return requests, self._uses(), set(stored)
 
     def _stored(self) -> dict[str, dict[str, Any]]:
         out = {}
@@ -426,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         routes: dict[str, Callable[[], Any]] = {
             "/api/describe": app.flow.describe,
-            "/api/state": app.state,
+            "/api/state": lambda: app.state(fresh=q.get("fresh") == "1"),
             "/api/node": lambda: app.node(q["id"]),
             "/api/log": lambda: app.log(q.get("id"), q.get("job"), int(q.get("offset", "0"))),
         }

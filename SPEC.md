@@ -631,7 +631,8 @@ Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throug
   - While a job runs, its artifacts show as `queued`, `running` or `built`; failures stay marked until the job is cleared.
   - Each node carries `uses`: `{key: [values]}` for the config it depends on, through its deps. That is every config read, the selected variant of each group whose fields it read, and the variant its rule's `when` selected (a read the id doesn't record). The UI filters and labels nodes by it.
 - **Commands.** The UI sends `xflow` command lines, parsed by the CLI's own parser: `get` and `do` run as background jobs in the server process (`--dry` only adds a watched request); `show`, `ls` and `gc` return their text output as a finished job. An action's `logged()`/`sh()` output goes to `<store>/work/<action>/action.log`.
-- **API.** `GET /api/describe`, `/api/state`, `/api/node?id=`, `/api/log?id=|job=&offset=`; `POST /api/command {line}`, `/api/unwatch {line}`, `/api/clear`, `/api/reload`.
+- **API.** `GET /api/describe`, `/api/state[?fresh=1]`, `/api/node?id=`, `/api/log?id=|job=&offset=`; `POST /api/command {line}`, `/api/unwatch {line}`, `/api/clear`, `/api/reload`.
+- **Re-planning.** `/api/state` reuses its last plan of the stored and watched nodes unless the watched requests, the job list or the project changed, or `fresh=1` is passed. While no job runs, a plan is also renewed once it is 30 s old. So builds from a terminal and edited inputs show up within that time, or at once on refresh.
 - The page is built from `webui/` (npm) into `pycrossflow/webui/` and committed, so installing pycrossflow needs no npm. The server listens on localhost by default, because the API can run any rule of the project.
 
 ## 14. Changes in v0.3

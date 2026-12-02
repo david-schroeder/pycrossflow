@@ -367,6 +367,45 @@ earlier number is given.
       `bench=median icache=4096` next to `bench=median cpu=picorv32`.
 95. **On a phone the filters live in a sheet** opened from the Graph tab's Filter button, with
     a live count, rather than on the Browse tab, so filtering doesn't hide the graph.
+96. **Big graphs: measured, then fixed where the time went.** `scripts/synth.py` writes
+    synthetic snapshots and `npm run perf` times the interactions, with a frame-gap budget.
+    - Before: 1000 nodes took minutes to lay out (dagre, with wide fan-in), and every pan
+      frame, hover and selection re-rendered every node.
+    - After: 10,000 load in about 0.4 s. Pan, zoom, hover and select stay at one frame;
+      filters take 0.1–0.15 s.
+97. **dagre up to 600 nodes plus edges, a layered layout of our own above.** dagre looks best
+    for the usual graph (crossing reduction, edges routed around nodes), so small graphs look
+    as before.
+    - The layered layout: ranks by longest path, each node then pulled towards its users;
+      barycenter ordering; positions per rank by isotonic regression towards the neighbours'
+      mean. It runs in about 0.1 s at 10,000 nodes.
+    - It doesn't route long edges around nodes. At that size the picture is about structure,
+      not single edges.
+98. **The view is not state.** Panning writes the layer's transform attribute directly. A
+    re-render is scheduled once per frame, and only when something drawn from the view must
+    follow (the popover, or the drawn window). The node and edge layer is a component that
+    re-renders only when its inputs change.
+99. **Draw the window, and draw zoomed out differently.**
+    - Over 300 nodes, only the viewport and 30% around it is drawn.
+    - Below zoom 0.45, nodes and edges become one SVG path per look. Thousands of elements
+      would make every pan frame slow, and text is unreadable at that size anyway. Clicks hit
+      the layout's boxes; there is no hover popover when zoomed out.
+    - Under 300 nodes, everything is drawn, so the DOM stays complete for small graphs.
+100. **Labels: the same rules, counted instead of enumerated.** Node pairs a key list doesn't
+    tell apart are counted per pair of key signatures, from integer class numbers per key list,
+    rather than by visiting every pair. The results are the same as before (checked against the
+    old version), at about 15 ms instead of 300 ms for 1000 nodes.
+    - Labels are cached per kind by node ids, since an id fixes the point and config.
+101. **The server reuses its plan rather than re-planning on every poll.** Planning 2800 stored
+    artifacts takes 1.2 s, as long as the poll interval while a job runs. Rules for reuse:
+    - while a job runs, the plan made when it started is reused, and the job's engine gives
+      the statuses that change;
+    - while idle, a plan is reused for up to 30 s;
+    - a refresh or coming back to the page asks for a fresh plan.
+    The client also drops a poll whose response is unchanged before parsing it.
+    - The engine's planning thread pool was left alone. For dry runs one thread is twice as fast
+      on small rules, but planning can be I/O-bound (globbing and hashing large trees), where the
+      pool helps.
 
 ## Proposed
 

@@ -221,3 +221,36 @@ def test_uses_are_transitive_and_include_when_selections(app):
     assert {"cpu.icache", "sw.flags", "exec"} <= set(cyc[("verilator", ("picorv32",))]["uses"])
     assert cyc[("verilator", ("picorv32",))]["uses"]["cpu"] == ["picorv32"]   # the variant, by name
     assert "cpu" not in elf["uses"] and "cpu" not in cyc[("iss", ())]["uses"]
+
+
+def test_state_reuses_its_plan_until_something_changes(app, monkeypatch):
+    import pycrossflow.web as web
+    plans = []
+    plan_all = App._plan_all
+    monkeypatch.setattr(App, "_plan_all", lambda self: (plans.append(1), plan_all(self))[1])
+
+    app.state(), app.state()
+    assert len(plans) == 1                        # idle, and planned less than REPLAN seconds ago
+    app.command("get elf sw.bench=coremark --dry")
+    assert by_kind(app.state(), "elf")[0]["status"] == "missing" and len(plans) == 2   # new request
+
+    app.flow.get("elf", {"sw.bench": "coremark"})  # built behind the UI's back, as from a terminal
+    assert by_kind(app.state(), "elf")[0]["status"] == "missing" and len(plans) == 2
+    assert by_kind(app.state(fresh=True), "elf")[0]["status"] == "fresh" and len(plans) == 3
+    monkeypatch.setattr(web, "REPLAN", 0)
+    app.state()
+    assert len(plans) == 4                        # idle, and the plan is old
+
+    # while a job runs, polls reuse the plan made when it started; its engine gives live statuses
+    monkeypatch.setattr(web, "REPLAN", 30)
+    gate = sys.modules["crossflow"].GATE
+    n = app.command("get slow")["job"]
+    for _ in range(100):
+        if [x["status"] for x in by_kind(app.state(), "slow")] == ["running"]:
+            break
+        time.sleep(0.05)
+    started = len(plans)
+    assert [x["status"] for x in by_kind(app.state(), "slow")] == ["running"] and len(plans) == started
+    gate.set()
+    wait(app, n)
+    assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == started + 1
