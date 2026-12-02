@@ -59,6 +59,7 @@ function LogView(p: { target: LogTarget; onClose: () => void }) {
     let live = true, offset = 0, timer = 0
     setText('')
     const tick = async () => {
+      if (document.hidden) { timer = window.setTimeout(tick, 1000); return }   // follow again once shown
       try {
         const c = await api.log(p.target, offset)
         if (!live) return
