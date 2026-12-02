@@ -3,7 +3,7 @@ import { DEMO, api, type Describe, type NodeDetail, type State, type Status } fr
 import { CommandLine } from './CommandLine'
 import { Composer, type Prefill } from './Composer'
 import { GraphPane } from './Graph'
-import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pointMatch, searchMatch, type Filters } from './FilterPanel'
+import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pointMatch, searchMatch, searchText, type Filters } from './FilterPanel'
 import { LeftPane } from './LeftPane'
 import { RightPane, type LogTarget } from './RightPane'
 import { STATUS, STATUS_ORDER, lineage, load, pointLabels, save, withDeps } from './util'
@@ -44,9 +44,9 @@ export function App() {
   const searchRef = useRef<HTMLInputElement>(null)
   const cmdRef = useRef<HTMLInputElement>(null)
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fresh = false) => {
     try {
-      setState(await api.state())
+      setState(await api.state(fresh))
       setOffline(null)
     } catch (e) {
       setOffline((e as Error).message)
@@ -55,13 +55,13 @@ export function App() {
   useEffect(() => {
     api.describe().then(setDescribe).catch((e) => setOffline(e.message))
     refresh()
-    const onFocus = () => document.visibilityState === 'visible' && refresh()
+    const onFocus = () => document.visibilityState === 'visible' && refresh(true)
     document.addEventListener('visibilitychange', onFocus)
     return () => document.removeEventListener('visibilitychange', onFocus)
   }, [])
   useEffect(() => {
     if (DEMO) return
-    const t = setInterval(refresh, state?.busy ? 1200 : 10000)
+    const t = setInterval(() => refresh(), state?.busy ? 1200 : 10000)
     return () => clearInterval(t)
   }, [state?.busy])
 
@@ -97,28 +97,33 @@ export function App() {
     return () => { live = false }
   }, [selected, getDetail])
 
-  // what the graph shows
-  const view = useMemo(() => {
+  // what the graph shows; the selection matters only to the lineage filter, so selecting doesn't
+  // make a new node list (which would redo labels and redraw the graph)
+  const lineageOf = filters.lineage ? selected : null
+  // filters first, then search on top, so typing doesn't make a new node list unless it hides
+  const base = useMemo(() => {
     let ns = nodes
     const req = state?.requests.find((r) => r.line === filters.request)
     if (req) { const keep = withDeps(nodes, req.nodes); ns = ns.filter((n) => keep.has(n.id)) }
     if (filters.statuses.size) ns = ns.filter((n) => filters.statuses.has(n.status))
     if (filters.kinds.size) ns = ns.filter((n) => filters.kinds.has(n.kind))
     if (Object.keys(filters.point).length) ns = ns.filter((n) => pointMatch(n, filters))
-    if (filters.lineage && selected && byId.has(selected)) { const lin = lineage(nodes, selected); ns = ns.filter((n) => lin.has(n.id)) }
-    let dim: Set<string> | null = null
-    const q = filters.search.trim().toLowerCase()
-    if (q) {
-      const match = (n: typeof nodes[number]) => searchMatch(n, q)
-      if (filters.hide) ns = ns.filter(match)
-      else dim = new Set(ns.filter((n) => !match(n)).map((n) => n.id))
-    }
-    return { nodes: ns, dim }
-  }, [nodes, filters, selected, state?.requests])
+    if (lineageOf && byId.has(lineageOf)) { const lin = lineage(nodes, lineageOf); ns = ns.filter((n) => lin.has(n.id)) }
+    return ns
+  }, [nodes, filters.request, filters.statuses, filters.kinds, filters.point, filters.strict, lineageOf, state?.requests])
+  const q = filters.search.trim().toLowerCase()
+  const searching = q !== ''
+  const texts = useMemo(() => (searching ? new Map(nodes.map((n) => [n.id, searchText(n)])) : null), [nodes, searching])
+  const view = useMemo(() => {
+    if (!q) return { nodes: base, dim: null }
+    const match = (n: typeof nodes[number]) => searchMatch(n, q, texts?.get(n.id) ?? '')
+    if (filters.hide) return { nodes: base.filter(match), dim: null }
+    return { nodes: base, dim: new Set(base.filter((n) => !match(n)).map((n) => n.id)) }
+  }, [base, q, filters.hide, texts])
   const labels = useMemo(() => pointLabels(view.nodes), [view.nodes])
   const active = activeFilters(filters)
   const related = useMemo(() => (selected && byId.has(selected) && !filters.lineage ? lineage(view.nodes, selected) : null), [selected, view.nodes, filters.lineage])
-  const fitKey = `${dir}|${view.nodes.map((n) => n.id).sort().join()}`
+  const fitKey = useMemo(() => `${dir}|${view.nodes.map((n) => n.id).sort().join()}`, [dir, view.nodes])
   const dependents = useMemo(() => (selected ? nodes.filter((n) => n.deps.includes(selected)) : []), [selected, nodes])
 
   const runCommand = async (line: string): Promise<string | null> => {
@@ -245,7 +250,7 @@ export function App() {
           })}
         </div>
         <div class="actions">
-          <button title="Refresh" aria-label="Refresh" onClick={refresh}>↻</button>
+          <button title="Refresh" aria-label="Refresh" onClick={() => refresh(true)}>↻</button>
           {!mobile && !DEMO && (
             <button title="Re-import the project after editing it" onClick={async () => { try { await api.reload(); api.describe().then(setDescribe); refresh(); showToast('Project reloaded') } catch (e) { showToast((e as Error).message, 'bad') } }}>Reload</button>
           )}

@@ -35,46 +35,130 @@ export function fmtValue(v: unknown): string {
  *    `bench=median icache=4096` next to `bench=median cpu=picorv32`. */
 export function pointLabels(nodes: GNode[]): Map<string, string> {
   const byKind = new Map<string, GNode[]>()
-  for (const n of nodes) byKind.set(n.kind, [...(byKind.get(n.kind) ?? []), n])
+  for (const n of nodes) {
+    const g = byKind.get(n.kind)
+    g ? g.push(n) : byKind.set(n.kind, [n])
+  }
   const out = new Map<string, string>()
-  const isField = (k: string) => k.includes('.')
   for (const group of byKind.values()) {
-    const vals = (n: GNode): Record<string, string> => n.uses
-      ? Object.fromEntries(Object.entries(n.uses).map(([k, v]) => [k, v.map(fmtValue).join('|')]))
-      : Object.fromEntries(Object.entries(n.point).map(([k, v]) => [k, fmtValue(v)]))
-    const rows = group.map((n) => vals(n))
-    const splits = (a: Record<string, string>, b: Record<string, string>, k: string) => k in a && k in b && a[k] !== b[k]
-    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))]
-    // pairs not yet told apart
-    let open: [number, number][] = []
-    for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length; j++) open.push([i, j])
-    const chosen: string[] = []
-    while (open.length) {
-      const scored = keys.filter((k) => !chosen.includes(k))
-        .map((k) => ({ k, n: open.filter(([i, j]) => splits(rows[i], rows[j], k)).length }))
-        .filter((s) => s.n > 0)
-        .sort((a, b) => b.n - a.n || Number(isField(a.k)) - Number(isField(b.k)) || a.k.localeCompare(b.k))
-      if (!scored.length) break
-      const k = scored[0].k
-      const g = k.split('.')[0]
-      if (isField(k) && keys.includes(g) && !chosen.includes(g)) chosen.push(g)
-      chosen.push(k)
-      open = open.filter(([i, j]) => !splits(rows[i], rows[j], k))
-    }
-    rows.forEach((r, i) => {
-      // how many other nodes `r` can't be told apart from with `ks`
-      const confused = (ks: string[]) => rows.filter((o, j) => j !== i && !ks.some((k) => splits(r, o, k))).length
-      let keep = chosen.filter((k) => k in r)
-      const base = confused(keep)
-      const order = [...keep].reverse().sort((a, b) => Number(isField(b)) - Number(isField(a)))
-      for (const k of order) {
-        const without = keep.filter((x) => x !== k)
-        if (confused(without) <= base) keep = without
-      }
-      out.set(group[i].id, keep.map((k) => `${k.split('.').pop()}=${r[k]}`).join(' '))
-    })
+    // an id fixes its point and config, so a kind's labels depend only on which nodes are shown:
+    // polls and toggling other kinds reuse them
+    const key = group.map((n) => n.id).join()
+    let labels = labelCache.get(key)
+    if (labels) labelCache.delete(key)   // re-inserted below as the most recent
+    else labels = kindLabels(group)
+    labelCache.set(key, labels)
+    if (labelCache.size > 64) labelCache.delete(labelCache.keys().next().value!)
+    group.forEach((n, i) => out.set(n.id, labels[i]))
   }
   return out
+}
+
+const labelCache = new Map<string, string[]>()
+
+function kindLabels(group: GNode[]): string[] {
+  const isField = (k: string) => k.includes('.')
+  const n = group.length
+  const rows = group.map((g): Record<string, string> => g.uses
+    ? Object.fromEntries(Object.entries(g.uses).map(([k, v]) => [k, v.map(fmtValue).join('|')]))
+    : Object.fromEntries(Object.entries(g.point).map(([k, v]) => [k, fmtValue(v)])))
+  const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))]
+  // Pairs are counted without visiting them (a kind can have thousands of nodes):
+  // - each node's values on a list of keys get a class number, equal for equal values, built from
+  //   the classes on the list minus its last key (so no strings are joined per node);
+  // - nodes that use the same keys share a signature, and two signatures' nodes are told apart only
+  //   by the keys both use, so per pair of signatures it's a matter of counting equal classes.
+  const codes = new Map<string, Int32Array>()   // key -> value number per node (-1: not used)
+  for (const k of keys) {
+    const seen = new Map<string, number>()
+    const c = new Int32Array(n)
+    rows.forEach((r, i) => {
+      if (!(k in r)) { c[i] = -1; return }
+      let v = seen.get(r[k])
+      if (v === undefined) seen.set(r[k], (v = seen.size))
+      c[i] = v
+    })
+    codes.set(k, c)
+  }
+  const classMemo = new Map<string, Int32Array>([['', new Int32Array(n)]])
+  const classes = (ks: string[]): Int32Array => {
+    const id = ks.join('\0')
+    let c = classMemo.get(id)
+    if (!c) {
+      const prev = classes(ks.slice(0, -1)), code = codes.get(ks[ks.length - 1])!
+      const intern = new Map<number, number>()
+      c = new Int32Array(n)
+      for (let i = 0; i < n; i++) {
+        const t = prev[i] * (n + 2) + code[i] + 1
+        let v = intern.get(t)
+        if (v === undefined) intern.set(t, (v = intern.size))
+        c[i] = v
+      }
+      classMemo.set(id, c)
+    }
+    return c
+  }
+  const sigs = new Map<string, { keys: Set<string>; rows: number[] }>()
+  rows.forEach((r, i) => {
+    const s = Object.keys(r).sort().join('\0')
+    if (!sigs.has(s)) sigs.set(s, { keys: new Set(Object.keys(r)), rows: [] })
+    sigs.get(s)!.rows.push(i)
+  })
+  const sg = [...sigs.values()]
+  const countMemo = new Map<string, Map<number, number>>()
+  const counts = (g: number, ks: string[]) => {   // class on ks -> nodes of signature g
+    const id = `${g}\0${ks.join('\0')}`
+    let m = countMemo.get(id)
+    if (!m) {
+      m = new Map()
+      const c = classes(ks)
+      for (const i of sg[g].rows) m.set(c[i], (m.get(c[i]) ?? 0) + 1)
+      countMemo.set(id, m)
+    }
+    return m
+  }
+  const within = (g: number, ks: string[]) => ks.filter((k) => sg[g].keys.has(k))
+  const open = (ks: string[]) => {   // pairs that ks doesn't tell apart
+    let t = 0
+    for (let a = 0; a < sg.length; a++) {
+      for (let b = a; b < sg.length; b++) {
+        const shared = within(b, within(a, ks))
+        if (a === b) for (const c of counts(a, shared).values()) t += (c * (c - 1)) / 2
+        else { const mb = counts(b, shared); for (const [p, c] of counts(a, shared)) t += c * (mb.get(p) ?? 0) }
+      }
+    }
+    return t
+  }
+  const chosen: string[] = []
+  const picked: string[] = []   // chosen, minus variants brought along by a field
+  for (let left = open([]); left > 0;) {
+    const scored = keys.filter((k) => !chosen.includes(k))
+      .map((k) => ({ k, n: left - open([...picked, k]) }))
+      .filter((s) => s.n > 0)
+      .sort((a, b) => b.n - a.n || Number(isField(a.k)) - Number(isField(b.k)) || a.k.localeCompare(b.k))
+    if (!scored.length) break
+    const k = scored[0].k
+    const g = k.split('.')[0]
+    if (isField(k) && keys.includes(g) && !chosen.includes(g)) chosen.push(g)
+    chosen.push(k)
+    picked.push(k)
+    left -= scored[0].n
+  }
+  return rows.map((r, i) => {
+    // how many other nodes `r` can't be told apart from with `ks` (all of which `r` uses)
+    const confused = (ks: string[]) => sg.reduce((t, _, b) => {
+      const shared = within(b, ks)
+      return t + (counts(b, shared).get(classes(shared)[i]) ?? 0)
+    }, -1)
+    let keep = chosen.filter((k) => k in r)
+    const base = confused(keep)
+    const order = [...keep].reverse().sort((a, b) => Number(isField(b)) - Number(isField(a)))
+    for (const k of order) {
+      const without = keep.filter((x) => x !== k)
+      if (confused(without) <= base) keep = without
+    }
+    return keep.map((k) => `${k.split('.').pop()}=${r[k]}`).join(' ')
+  })
 }
 
 /** Quote a token for the backend's shlex.split. */

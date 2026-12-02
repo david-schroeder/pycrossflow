@@ -42,12 +42,17 @@ export function pointMatch(n: GNode, f: Filters): boolean {
   return true
 }
 
-/** Does `n` match the search text (kind, rule, id prefix, point or used values)? */
-export function searchMatch(n: GNode, q: string): boolean {
-  const kv = (o: Record<string, unknown>) => Object.entries(o).some(([k, v]) =>
-    (Array.isArray(v) && o === n.uses ? v : [v]).some((x) => `${k}=${fmtValue(x)}`.toLowerCase().includes(q)))
-  return n.id.startsWith(q) || n.kind.toLowerCase().includes(q) || n.rule.toLowerCase().includes(q) ||
-    kv(n.point) || kv(n.uses ?? {})
+/** The text search looks in, lowercased: kind, rule, and each point and used value as key=value.
+ *  Built once per state, so a keystroke is one `includes` per node. */
+export function searchText(n: GNode): string {
+  const kv = (o: Record<string, unknown>) => Object.entries(o).flatMap(([k, v]) =>
+    (Array.isArray(v) && o === n.uses ? v : [v]).map((x) => `${k}=${fmtValue(x)}`))
+  return [n.kind, n.rule, ...kv(n.point), ...kv(n.uses ?? {})].join('\0').toLowerCase()
+}
+
+/** Does `n` match the (lowercase) search `q`: an id prefix, or part of its search text? */
+export function searchMatch(n: GNode, q: string, text: string): boolean {
+  return n.id.startsWith(q) || text.includes(q)
 }
 
 function toggle<T>(s: Set<T>, v: T): Set<T> {
@@ -107,9 +112,13 @@ export function FilterPanel(p: Props) {
   )
 }
 
+/** Values listed per key before "+N more". */
+const MAX_VALUES = 12
+
 function PointFilter(p: Props) {
   const f = p.filters
   const [all, setAll] = useState(false)
+  const [open, setOpen] = useState<Set<string>>(new Set())   // keys showing all their values
   // key -> value -> number of artifacts that use it
   const index = useMemo(() => {
     const m = new Map<string, Map<string, number>>()
@@ -161,14 +170,23 @@ function PointFilter(p: Props) {
           <div class="prow">
             <code class="pkey">{k}</code>
             <div class="chips">
-              {[...index.get(k)!.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([v, c]) => {
-                const on = f.point[k]?.includes(v) ?? false
-                return (
-                  <button class={`chip val${on ? ' on' : ''}`} aria-pressed={on} title={`${k}=${v}`} onClick={() => toggleValue(k, v)}>
-                    <span class="v">{v}</span> <span class="n">{c}</span>
-                  </button>
-                )
-              })}
+              {(() => {
+                // most used first; a key with many values shows the first few and the ones picked
+                const vals = [...index.get(k)!.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }))
+                const more = vals.length > MAX_VALUES && !open.has(k)
+                const shownVals = more ? vals.filter(([v], i) => i < MAX_VALUES || f.point[k]?.includes(v)) : vals
+                return [
+                  ...shownVals.map(([v, c]) => {
+                    const on = f.point[k]?.includes(v) ?? false
+                    return (
+                      <button class={`chip val${on ? ' on' : ''}`} aria-pressed={on} title={`${k}=${v}`} onClick={() => toggleValue(k, v)}>
+                        <span class="v">{v}</span> <span class="n">{c}</span>
+                      </button>
+                    )
+                  }),
+                  more && <button class="link more" onClick={() => setOpen(new Set([...open, k]))}>+{vals.length - shownVals.length} more</button>,
+                ]
+              })()}
             </div>
           </div>
         ))}
