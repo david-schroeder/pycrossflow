@@ -148,7 +148,7 @@ class App:
             bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")] + [
                 r for _, n, r in rows if n is None and r.status in ("failed", "blocked")]
             job.finish("failed" if bad else "done", table)
-        except Exception as e:
+        except BaseException as e:   # SystemExit too: a job left "running" would keep the page busy
             job.finish("failed", error=f"{type(e).__name__}: {e}")
 
     def _run_do(self, job: Job, a: Any, action: Any, points: list, swept: list[str]) -> None:
@@ -166,7 +166,7 @@ class App:
             job.finish("done", f"action {action.name} finished in {work}")
         except (NotApplicable, Infeasible, Blocked) as e:
             job.finish("failed", error=f"{e}; action {action.name} did not run")
-        except Exception as e:
+        except BaseException as e:   # as in _run_get
             job.finish("failed", error=f"{type(e).__name__}: {e}\n{traceback.format_exc()}")
 
     def watch(self, line: str) -> None:

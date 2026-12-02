@@ -1,5 +1,6 @@
 """The optional web UI's backend (pycrossflow.web): state, commands, jobs, logs, HTTP."""
 import json
+import re
 import shutil
 import sys
 import threading
@@ -18,6 +19,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/cpu_sweep"
 
 EXTRA = '''
 
+import sys
 import threading
 GATE = threading.Event()
 
@@ -32,6 +34,17 @@ def slow(c):
         sh(["echo", "slow rule started"])
         GATE.wait(10)
         return Slow(n=1)
+    return run
+
+
+class Quits(Artifact):
+    n: int
+
+
+@flow.rule(Quits)
+def quits(c):
+    def run(out):
+        sys.exit(3)
     return run
 
 
@@ -287,3 +300,16 @@ def test_paths_open_as_files(app):
             assert e.value.code == code
     finally:
         srv.shutdown()
+
+
+def test_a_job_always_finishes(app):
+    """A rule that exits doesn't leave its job (and the page's fast polling) running forever."""
+    job = wait(app, app.command("get quits")["job"])
+    assert job.status == "failed" and not app.state()["busy"]
+
+
+def test_running_nodes_blink_in_steps():
+    """A smooth animation in the graph's SVG repaints it every frame while a job runs."""
+    css = next((Path(pycrossflow.__file__).parent / "webui/assets").glob("*.css")).read_text()
+    pulse = re.search(r"\.node\.running[^{]*\{[^}]*animation:([^;}]*)", css).group(1)
+    assert "step" in pulse and "ease" not in pulse, pulse
