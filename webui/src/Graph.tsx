@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { GNode, NodeDetail } from './api'
 import { layout, type Layout } from './layout'
 import { STATUS, fmtValue } from './util'
+import { Value } from './Value'
 
 const NODE_H = 44
 /** Above this many nodes only what's near the screen is drawn. */
@@ -18,6 +19,7 @@ interface Props {
   dim: Set<string> | null
   related: Set<string> | null
   dir: 'LR' | 'TB'
+  root?: string
   fitKey: string
   canHover: boolean
   onSelect: (id: string | null) => void
@@ -114,11 +116,13 @@ export function GraphPane(p: Props) {
     if (!el || !(lay.w > 0 && lay.h > 0 && isFinite(lay.w + lay.h))) return
     const W = el.clientWidth, H = el.clientHeight - 104   // clear of the toolbar and the command line
     let k = Math.min(W / lay.w, H / lay.h, 1.25)
-    if (k < 0.6) {   // too small to read: start readable at the node nearest the top left, pan for the rest
+    if (k < 0.6) {   // too small to read: start readable at the top left, pan for the rest
       k = 0.85
-      let a = { x: 0, y: 0 }, best = Infinity
-      for (const b of lay.boxes.values()) if (b.x + b.y < best) { best = b.x + b.y; a = b }
-      return applyView({ k, x: lay.w * k > W ? 28 - a.x * k : (W - lay.w * k) / 2, y: 64 - a.y * k })
+      // the top of what's in the first screen's width (the layout's own corner can be empty)
+      let x0 = Infinity, y0 = Infinity
+      for (const b of lay.boxes.values()) x0 = Math.min(x0, b.x)
+      for (const b of lay.boxes.values()) if (b.x < x0 + W / k) y0 = Math.min(y0, b.y)
+      return applyView({ k, x: lay.w * k > W ? 28 - x0 * k : (W - lay.w * k) / 2, y: 64 - y0 * k })
     }
     applyView({ k, x: (W - lay.w * k) / 2, y: 44 + Math.max(0, (H - lay.h * k) / 2) })
   }
@@ -128,6 +132,7 @@ export function GraphPane(p: Props) {
     const el = wrap.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as Element).closest('.popover')) return   // let a long popover scroll
       e.preventDefault()
       const r = el.getBoundingClientRect()
       zoomAt(Math.exp(-e.deltaY * 0.0016), e.clientX - r.left, e.clientY - r.top)
@@ -199,11 +204,23 @@ export function GraphPane(p: Props) {
       gesture.current = null
     }
   }
-  // hover, delegated: one listener instead of two per node; ignored while panning
+  // hover, delegated: one listener instead of two per node; ignored while panning. A node and
+  // its popover hover as one: leaving the node starts a short grace period, so the pointer can
+  // cross the gap to the popover (and click its links) without it closing.
+  const leave = useRef(0)
+  const stay = () => { clearTimeout(leave.current); leave.current = 0 }
+  useEffect(() => stay, [])
   const onOver = (e: PointerEvent) => {
     if (!p.canHover || gesture.current?.moved) return
-    const id = (e.target as Element).closest('[data-id]')?.getAttribute('data-id') ?? null
-    if (id !== hover) setHover(id)
+    const t = e.target as Element
+    if (t.closest('.popover')) return stay()
+    const id = t.closest('[data-id]')?.getAttribute('data-id') ?? null
+    if (id) {
+      stay()
+      if (id !== hover) setHover(id)
+    } else if (hover && !leave.current) {
+      leave.current = window.setTimeout(() => { leave.current = 0; setHover(null) }, 300)
+    }
   }
 
   // popover: hovered node (mouse), or the selected one on touch screens
@@ -224,7 +241,7 @@ export function GraphPane(p: Props) {
 
   return (
     <div class="graph" ref={wrap} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
-      onPointerCancel={onUp} onPointerOver={onOver} onPointerLeave={() => p.canHover && setHover(null)} data-testid="graph">
+      onPointerCancel={onUp} onPointerOver={onOver} onPointerLeave={() => { if (p.canHover) { stay(); setHover(null) } }} data-testid="graph">
       <svg class="canvas" role="img" aria-label="Artifact graph">
         <defs>
           {['edge', 'edge-hot'].map((c) => (
@@ -247,7 +264,7 @@ export function GraphPane(p: Props) {
         {p.tools}
       </div>
       {pop && box && (
-        <Popover node={pop} info={info?.id === pop.id ? info : null} label={p.labels.get(pop.id) ?? ''}
+        <Popover node={pop} info={info?.id === pop.id ? info : null} label={p.labels.get(pop.id) ?? ''} root={p.root}
           x={(box.x + box.w) * v.k + v.x} y={box.y * v.k + v.y} left={box.x * v.k + v.x}
           wrapW={wrap.current?.clientWidth ?? 0} touch={!p.canHover}
           onDetails={() => p.onDetails(pop.id)} />
@@ -329,16 +346,16 @@ class Layer extends Component<LayerProps> {
   }
 }
 
-function Popover(p: { node: GNode; info: NodeDetail | null; label: string; x: number; y: number; left: number;
+function Popover(p: { node: GNode; info: NodeDetail | null; label: string; root?: string; x: number; y: number; left: number;
   wrapW: number; touch: boolean; onDetails: () => void }) {
   const n = p.node
   const s = STATUS[n.status]
-  const width = Math.min(300, p.wrapW - 24)
+  const width = Math.min(300, p.wrapW - 24)   // and its top stays below the toolbar
   const right = p.x + 10 + width < p.wrapW
   const style = right ? { left: `${p.x + 10}px` } : { left: `${Math.max(12, Math.min(p.left - width - 10, p.wrapW - width - 12))}px` }
   const fields = p.info?.fields ? Object.entries(p.info.fields) : []
   return (
-    <div class={`overlay popover${p.touch ? ' pinned' : ''}`} style={{ ...style, top: `${Math.max(8, p.y)}px`, width: `${width}px` }}
+    <div class={`overlay popover${p.touch ? ' pinned' : ''}`} style={{ ...style, top: `${Math.max(52, p.y)}px`, width: `${width}px` }}
       role="dialog" aria-label={`${n.kind} details`}>
       <div class="pop-head">
         <strong>{n.kind}</strong>
@@ -352,7 +369,7 @@ function Popover(p: { node: GNode; info: NodeDetail | null; label: string; x: nu
       {fields.length > 0 && (
         <>
           <div class="sub">fields</div>
-          <dl class="kv">{fields.slice(0, 8).map(([k, v]) => [<dt>{k}</dt>, <dd>{fmtValue(v)}</dd>])}</dl>
+          <dl class="kv">{fields.slice(0, 8).map(([k, v]) => [<dt>{k}</dt>, <dd><Value v={v} paths={p.info?.paths} root={p.root} max={6} /></dd>])}</dl>
         </>
       )}
       {p.info?.infeasible && <p class="hint">infeasible: {p.info.infeasible}</p>}

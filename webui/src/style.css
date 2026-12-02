@@ -168,8 +168,9 @@ ul.links { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-dire
 .chip.val .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22ch; font-family: var(--mono); font-size: 12px; }
 .link.clear { align-self: flex-start; margin-top: 8px; }
 .chips .link.more { font-size: 12px; padding: 2px 4px; }
-.popover { background: var(--raised); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 22px color-mix(in srgb, #000 18%, transparent); pointer-events: none; max-height: 60%; overflow: auto; }
-.popover.pinned { pointer-events: auto; }
+.popover { background: var(--raised); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 22px color-mix(in srgb, #000 18%, transparent); max-height: 60%; overflow: auto; }
+a.path { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+a.path:hover { text-decoration: underline; }
 .popover .sub { margin-top: 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .pop-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: var(--muted); }
 
