@@ -1,6 +1,7 @@
 import type { Describe, GNode, NodeDetail, State } from './api'
 import { FilterPanel, type Filters } from './FilterPanel'
 import { STATUS, assignments, commandFor, fmtValue } from './util'
+import { PathLink, Value } from './Value'
 
 interface Props {
   state: State
@@ -65,6 +66,7 @@ function Details(p: Props & { node: GNode }) {
   const s = STATUS[n.status]
   const assign = assignments(n.point)
   const build = commandFor('get', n.kind, assign, n.status === 'fresh' || n.status === 'stale' ? ['--force', n.kind] : [])
+  const root = p.state.project.root
   return (
     <div class="details" data-testid="details">
       <div class="det-head">
@@ -81,10 +83,10 @@ function Details(p: Props & { node: GNode }) {
       <code class="cmd" title="The equivalent command">xflow {build}</code>
 
       <Section title="Point" rows={Object.entries(n.point).map(([k, v]) => [k, fmtValue(v)])} empty="defaults only" />
-      {d?.fields && <Section title="Fields" rows={Object.entries(d.fields).map(([k, v]) => [k, fmtValue(v)])} />}
+      {d?.fields && <Section title="Fields" rows={Object.entries(d.fields).map(([k, v]) => [k, <Value v={v} paths={d.paths} root={root} />])} />}
       {d?.infeasible && <Section title="Infeasible" rows={[['reason', d.infeasible]]} />}
       {d && <Section title="Config reads" rows={Object.entries(d.reads).map(([k, v]) => [k, fmtValue(v)])} empty="reads nothing" />}
-      {d && Object.keys(d.files).length > 0 && <Section title="Files" rows={Object.entries(d.files).map(([k, v]) => [k, v.slice(0, 10)])} />}
+      {d && Object.keys(d.files).length > 0 && <Section title="Files" rows={Object.entries(d.files).map(([k, v]) => [<PathLink path={k} />, v.slice(0, 10)])} />}
       <h4>Depends on</h4>
       <ul class="links">
         {n.deps.length === 0 && <li class="muted">nothing</li>}
@@ -101,14 +103,14 @@ function Details(p: Props & { node: GNode }) {
         ...(d?.fp ? [['fp', d.fp]] : []),
         ...(d?.entry ? [['entry', d.entry]] : []),
         ...(d && d.entries.length > 1 ? [['entries', String(d.entries.length)]] : []),
-        ...(d?.out ? [['out', d.out]] : []),
+        ...(d?.out ? [['out', <PathLink path={d.out} root={root} />]] : []),
         ...(d?.built.start ? [['built', `${new Date(d.built.start * 1000).toLocaleString()} in ${d.built.seconds}s`]] : []),
       ]} />
     </div>
   )
 }
 
-function Section(p: { title: string; rows: string[][]; empty?: string }) {
+function Section(p: { title: string; rows: preact.ComponentChildren[][]; empty?: string }) {
   return (
     <>
       <h4>{p.title}</h4>
