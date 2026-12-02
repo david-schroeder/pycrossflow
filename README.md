@@ -226,7 +226,8 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
 - **The graph** shows every stored artifact plus whatever you plan or build from the page.
   - Each node's edge colour gives its state: green fresh, amber stale, red failed, blue
     running; dashed means missing.
-  - Hover a node (or tap it on a phone) to read its point and fields.
+  - Hover a node (or tap it on a phone) to read its point and fields. Paths are links that open
+    the file in a new tab, and the popover stays open while you move into it.
 - **Browse** (left) has search, status and kind filters, your watched requests, the selected
   artifact's details (config reads, files, deps, store entry, Build/Rebuild) and the
   project's declarations.

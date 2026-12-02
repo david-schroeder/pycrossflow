@@ -254,3 +254,36 @@ def test_state_reuses_its_plan_until_something_changes(app, monkeypatch):
     gate.set()
     wait(app, n)
     assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == started + 1
+
+
+def test_paths_open_as_files(app):
+    wait(app, app.command("get elf sw.bench=coremark")["job"])
+    (elf,) = by_kind(app.state(), "elf")
+    d = app.node(elf["id"])
+    assert d["paths"] == [str(d["fields"]["elf"])] and d["paths"][0].endswith("prog.elf")
+    assert app.file(d["fields"]["elf"]).is_file() and app.file("sw/bench").is_dir()
+    with pytest.raises(PermissionError, match="outside the project"):
+        app.file("/etc/passwd")
+    with pytest.raises(PermissionError, match="outside the project"):
+        app.file("sw/../../x")
+    with pytest.raises(FileNotFoundError):
+        app.file("sw/nope.c")
+
+    srv = server(app.flow, port=0)
+    srv.RequestHandlerClass.app = app
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}/api/file?path="
+    try:
+        import urllib.parse
+        r = urllib.request.urlopen(base + urllib.parse.quote(str(Path("sw/bench/coremark.c").resolve())))
+        assert r.headers["Content-Type"] == "text/plain; charset=utf-8" and "Content-Security-Policy" not in r.headers
+        assert r.read() == Path("sw/bench/coremark.c").read_bytes()
+        r = urllib.request.urlopen(base + "sw/bench")
+        page = r.read().decode()
+        assert r.headers["Content-Security-Policy"] == "sandbox" and "coremark.c</a>" in page and "../</a>" in page
+        for path, code in (("/etc/passwd", 403), ("sw/nope.c", 404)):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(base + path)
+            assert e.value.code == code
+    finally:
+        srv.shutdown()

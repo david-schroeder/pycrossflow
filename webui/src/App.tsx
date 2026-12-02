@@ -207,7 +207,7 @@ export function App() {
       {offline && !state ? (
         <div class="empty"><strong>Can't reach the project.</strong><p class="muted">{offline}. Is <code>xflow web</code> still running?</p></div>
       ) : (
-        <GraphPane nodes={view.nodes} labels={labels} selected={selected} dim={view.dim} related={related} dir={dir}
+        <GraphPane nodes={view.nodes} labels={labels} selected={selected} dim={view.dim} related={related} dir={dir} root={state?.project.root}
           fitKey={fitKey} canHover={canHover} onSelect={select} onDetails={() => setTab('browse')}
           onToggleDir={() => setDir(dir === 'LR' ? 'TB' : 'LR')} detail={getDetail}
           tools={<>
