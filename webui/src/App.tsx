@@ -61,7 +61,8 @@ export function App() {
   }, [])
   useEffect(() => {
     if (DEMO) return
-    const t = setInterval(() => refresh(), state?.busy ? 1200 : 10000)
+    // no polling while the tab is hidden; coming back refreshes (above)
+    const t = setInterval(() => { if (!document.hidden) refresh() }, state?.busy ? 1200 : 10000)
     return () => clearInterval(t)
   }, [state?.busy])
 

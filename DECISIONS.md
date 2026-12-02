@@ -460,6 +460,19 @@ earlier number is given.
     pointer reaching the popover cancels it. So the popover's links can be clicked and a long
     one scrolled, and moving to another node switches at once. Popovers also stay below the
     toolbar.
+104. **Idle means idle.** Measured, an open page with no job running draws no frames and uses
+    about 0.1% of a core; so does the server. While a job ran, though, the page redrew 60 frames
+    a second: the running nodes' pulse was a smooth opacity animation, and SVG elements can't be
+    animated by the compositor, so each frame repainted the graph. On a big graph, or a browser
+    that paints SVG on the CPU, that is most of a core, for as long as the job runs (a long build,
+    or an action keeping a GUI tool open). Fixes:
+    - the pulse blinks in two steps: 2 repaints a second instead of 60 (5 running nodes on
+      screen: 9% of a core before, 2.5% after, here); a test keeps it stepped;
+    - polls (state every 1.2 s while busy, a followed log every 1 s) pause while the tab is
+      hidden, and coming back refreshes;
+    - a rule that calls `sys.exit()` hung its request (its `SystemExit` was lost in a future's
+      callback), leaving the job, and so the pulse and the fast polling, running forever. It now
+      fails the node like any other error, in the CLI too.
 
 ## Proposed
 
