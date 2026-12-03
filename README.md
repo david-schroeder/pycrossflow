@@ -154,25 +154,34 @@ variants, type mismatches and fields that the selected variant doesn't have are 
 
 ```
 $ xflow show cycles cpu=big
-rule:   simulate
-id:     c787eb57185b43e6497e
-fp:     1187d3633ec3deea863b
-status: fresh -> use
-reads:
-  cpu.top = 'big_core'
-  cpu.icache = 16384
-fields:
-  cycles = 191
-deps:
-  elf 07ae2475e10f  fresh -> use
+cycles  cpu=big
+  status  fresh -> use
+  rule    simulate
+  id      c787eb57185b43e6497e
+  fp      1187d3633ec3deea863b
+  path    .crossflow/store/c787eb57185b43e6497e/1187d3633ec3deea863b
+  reads
+    cpu.top     'big_core'
+    cpu.icache  16384
+  files  none
+  fields
+    cycles  191
+  deps
+    elf  07ae2475e10f  fresh -> use
 
 $ echo '// tweak' >> sw/hello.c
 $ xflow get cycles cpu=small,big sw.bench=hello --dry
 kind    id            status          point
-elf     07ae2475e10f  stale -> build  Point(cpu='small', sw.bench='hello')
-cycles  27d193563bb3  stale -> build  Point(cpu='small', sw.bench='hello')
-cycles  c787eb57185b  stale -> build  Point(cpu='big', sw.bench='hello')
+elf     07ae2475e10f  stale -> build  cpu=small sw.bench=hello
+cycles  27d193563bb3  stale -> build  cpu=small sw.bench=hello
+cycles  c787eb57185b  stale -> build  cpu=big sw.bench=hello
 ```
+
+`show` shortens long values (a list of hundreds of files, say) and only counts the input files
+when there are many. It says which, and how to see one in full: `--part fields.files`,
+`--part reads.cpu.top`, `--part files` (each file's hash, then its name), or `-v` for all of
+it. `--json` gives the same as JSON. On a terminal, output is coloured; `NO_COLOR=1` turns
+that off, and pipes get plain text.
 
 An artifact has two hashes:
 
@@ -259,9 +268,11 @@ xflow show cycles sw.bench=coremark
 
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
-xflow show KIND [ASSIGN ...]     # id, fp, status, reads, dep tree, artifact fields, paths
+xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
+                                 # id, fp, status, reads, input files, fields, dep tree;
+                                 # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one point
-xflow ls [--json]                # groups, params, kinds, rules and actions by module, resources
+xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
 ```
 

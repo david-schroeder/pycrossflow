@@ -282,11 +282,17 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 ### 8.2 CLI
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
-xflow show KIND [ASSIGN ...]     # id, fp, status, reads, dep tree, artifact fields, paths
+xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
+                                 # id, fp, status, reads, input files, fields, dep tree
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # §4.8; one point
-xflow ls [--json]                # groups, params, kinds, rules and actions by module, resources
+xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow gc                         # mark-and-sweep (§6)
 ```
+Output is meant for reading:
+- Listings are tables whose columns line up. On a terminal too narrow for them, the last column (free text) is cut first, then the widest others, marked `…`. Output that isn't to a terminal is never cut.
+- On a terminal, section headers, names, statuses and secondary details are styled. `NO_COLOR` turns that off and `FORCE_COLOR` forces it.
+- `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
+- `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
 - `group=variant`: select a variant; `group=a,b` sweeps.
 - `key=v`: parsed according to the field's declared type (str fields take the raw text). For scalar fields, `key=a,b,c` sweeps; list and dict fields take one JSON value and are never split.

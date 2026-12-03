@@ -268,6 +268,25 @@ earlier number is given.
     building exit immediately.
 78. **notcl is a test-only dependency** (`pip install -e .[test]`). The notcl tests skip when
     notcl or `tclsh` is missing.
+79. **CLI output is for reading: tables, styles, and long values in brief.**
+    - **Tables:** listings (`ls`, `get`, `--dry`, `show`) are tables whose columns line up,
+      across modules too, which become heading rows. On a terminal too narrow, the last
+      column is cut first, since it is usually free text such as docs or paths, then the
+      widest others, down to their header. Output that isn't to a terminal is never cut:
+      scripts get it whole.
+    - **Styles:** only on a terminal, with `NO_COLOR` and `FORCE_COLOR` honoured, so pipes,
+      files and captured output stay plain text. Section headers are coloured; names are
+      bold; ids, types, docs and resources are dim; statuses use the tone of each word, so
+      "stale -> build" is yellow, then blue.
+    - **Brief values:** long values are summarised (`[1534 entries: rtl/a.sv, …]`), and `show`
+      counts input files beyond 12 instead of listing them. It names what it shortened and
+      the command for one in full: `--part fields.files`. `-v` restores everything.
+    - **Why `--part`:** querying one value is an option of `show`, not a new command, since
+      `show` already resolves the artifact from a kind and a point. Lists print one entry per
+      line, so `--part fields.files | xargs …` works.
+    - **Files:** a file's hash comes before its name, so the fixed-width column lines up.
+    - **Where:** the presentation helpers are in `term.py` (about 120 lines). The CLI grows by
+      about 100 lines.
 
 ## Proposed
 

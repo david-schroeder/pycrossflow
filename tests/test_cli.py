@@ -1,5 +1,6 @@
 """M5: assignment parsing, CLI commands and the Python API, end to end on the example."""
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -160,10 +161,10 @@ def test_dry_json_link_show_ls_gc(example, capsys):
     assert (d / "res/sw.bench=coremark").resolve() == Path(rows[0]["path"])
     assert main(["show", "cycles", "sw.bench=coremark"]) == 0
     out = capsys.readouterr().out
-    assert "status: fresh -> use" in out and "cycles = " in out and "elf " in out and "filelist" in out
+    assert re.search(r"status\s+fresh -> use", out) and re.search(r"cycles\s+\d+", out) and "elf " in out and "filelist" in out
     assert main(["ls"]) == 0
     out = capsys.readouterr().out
-    assert "picorv32" in out and "sw.bench: str = 'coremark'  domain: ['coremark', 'dhrystone', 'median']" in out
+    assert "picorv32" in out and re.search(r"sw\.bench\s+str\s+'coremark'\s+\['coremark', 'dhrystone', 'median'\]", out)
     assert main(["gc"]) == 0
     assert "gc: kept" in capsys.readouterr().out
 
@@ -244,3 +245,64 @@ def test_describe_and_ls_json(example, capsys):
                          "kind": "bitstream", "sticky": True, "resources": {"cpu": 8, "vivado": 1}}
     assert main(["ls", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == desc
+
+
+def test_show_shortens_long_values_and_queries_them(example, capsys, monkeypatch):
+    d, calls, log = example
+    main(["get", "cycles", "sw.bench=coremark"])
+    many = [f"rtl/turvo32/gen{i}.sv" for i in range(20)]   # more input files than show lists
+    for f in many:
+        (d / f).write_text("module x; endmodule\n")
+    main(["get", "filelist"])
+    capsys.readouterr()
+    assert main(["show", "filelist"]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"files\s+22\n", out) and "gen3.sv" not in out              # counted, not listed
+    assert re.search(r"files\s+\[22 entries: rtl/turvo32/alu.sv, …\]", out)       # the field, in brief
+    assert "shortened: files, fields.files. One in full: xflow show filelist --part files; all: -v" in out
+    assert main(["show", "filelist", "-v"]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"\n    [0-9a-f]{20}  rtl/turvo32/alu.sv\n", out)            # hash before the name
+    assert "gen19.sv" in out and "shortened" not in out
+    assert main(["show", "filelist", "--part", "fields.files"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 22 and lines[0] == "rtl/turvo32/alu.sv"                  # one per line, in full
+    assert main(["show", "filelist", "--part", "reads.cpu.icache"]) == 0
+    assert capsys.readouterr().out == "4096\n"
+    assert main(["show", "filelist", "--part", "files", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["files"]) == 22
+    assert main(["show", "filelist", "--part", "fields.flies"]) == 2
+    assert "did you mean 'files'" in capsys.readouterr().err
+    assert main(["show", "filelist", "--part", "dpes"]) == 2
+    assert "did you mean 'deps'" in capsys.readouterr().err
+
+
+def test_ls_is_aligned_tables(example, capsys):
+    assert main(["ls"]) == 0
+    out = capsys.readouterr().out
+    rules = out[out.index("\nrules\n"):out.index("\nresources")].splitlines()
+    second = {re.match(r"    \S+\s+", r).end() for r in rules if r.startswith("    ")}   # where column 2 starts
+    assert len(second) == 1 and re.search(r"implement\s+bitstream\s+Fpga\s+sticky", out)
+    assert re.search(r"\n  cpu\n    variant\s+top\s+rtl\s+icache\n", out)       # a group with fields: a table
+    assert re.search(r"\n  exec  verilator \(default\), iss\n", out)            # without: a line
+    assert "\x1b[" not in out                                                     # no styles in a pipe
+
+
+def test_terminal_styles_and_widths(monkeypatch, capsys):
+    from pycrossflow import term
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("CLICOLOR_FORCE", raising=False)
+    assert term.style("x", "bold") == "x"                                          # not a terminal
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert term.style("x", "bold") == "\x1b[1mx\x1b[0m" and term.style("", "bold") == ""
+    assert "\x1b[32mfresh" in term.status("fresh -> use")
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert term.style("x", "bold") == "x"
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("COLUMNS", "40")
+    t = term.table([["a" * 30, "b" * 30, "c" * 30]], header=["one", "two", "three"])
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", t)
+    assert all(len(line) <= 40 for line in plain.splitlines()) and "…" in plain
+    assert term.brief(list(range(100)))[0] == "[100 entries: 0, …]" and term.brief([1, 2]) == ("[1, 2]", False)
+    assert term.brief({str(i): i for i in range(40)})[0] == "{40 keys: '0', '1', '2', …}"

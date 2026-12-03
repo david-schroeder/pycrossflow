@@ -5,12 +5,14 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import sys
 import typing
 from pathlib import Path
 from typing import Any
 
-from .config import ConfigError, FlowError, Schema, is_container, strip_optional, tname
+from . import term
+from .config import ConfigError, FlowError, Schema, is_container, strip_optional, suggest, tname
 from .engine import Engine, Node
 from .flow import Flow, load
 from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
@@ -100,19 +102,25 @@ def _table(rows: list[list[str]]) -> str:
 
 
 def _graph(eng: Engine) -> None:
-    print(_table([["kind", "id", "status", "point"]] + [
-        [n.kind._xf_kind, n.id[:12], _status(n, n.result, True), str(n.point)] for n in eng.graph()]))
+    print(term.table([[(n.kind._xf_kind, "bold"), (n.id[:12], "dim"), (_status(n, n.result, True), "status"),
+                       _point(n.point.recipe())] for n in eng.graph()], header=["kind", "id", "status", "point"], indent=0))
+
+
+def _point(recipe: dict[str, Any]) -> str:
+    """A point as `key=value ...` (defaults omitted), or "defaults"."""
+    return " ".join(f"{k}={_fmt(v)}" for k, v in recipe.items()) or "defaults"
 
 
 def _summary(eng: Engine) -> list[Node]:
     """Print the build summary to stderr; return the failed or blocked nodes."""
     counts = {s: sum(n.final() == s for n in eng.graph())
               for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}
-    print("summary: " + ", ".join(f"{v} {k}" for k, v in counts.items() if v or k == "built"),
-          file=sys.stderr)
+    err = sys.stderr
+    print(term.style("summary:", "bold", err) + " " + ", ".join(
+        f"{v} {term.style(k, term.TONES[k], err)}" for k, v in counts.items() if v or k == "built"), file=err)
     bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")]
     for n in bad:
-        print(f"  {n.final()}: {n.name}: {n.result.reason}", file=sys.stderr)  # type: ignore[union-attr]
+        print(f"  {term.style(n.final(), 'bad', err)}: {n.name}: {n.result.reason}", file=err)  # type: ignore[union-attr]
     return bad
 
 
@@ -132,10 +140,10 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
                            **({"path": str(r.out), "fields": fields(r)} if isinstance(r, Artifact)
                               else {"reason": r.reason})} for p, n, r in rows], indent=1, default=str))
     else:
-        print(_table([[*swept, "status", "path"]] + [
-            [_fmt(p.recipe()[k]) for k in swept] + [_status(n, r, a.dry),
-                                                    _rel(r.out) if isinstance(r, Artifact) else r.reason]
-            for p, n, r in rows]))
+        print(term.table([[_fmt(p.recipe()[k]) for k in swept] + [
+            (_status(n, r, a.dry), "status"),
+            (_rel(r.out), None) if isinstance(r, Artifact) else (r.reason, "dim")] for p, n, r in rows],
+            header=[*swept, "status", "path"], indent=0))
     if a.link and not a.dry:
         d = Path(a.link)
         d.mkdir(parents=True, exist_ok=True)
@@ -177,74 +185,179 @@ def cmd_do(flow: Flow, a: argparse.Namespace) -> int:
     return 0
 
 
-def _tree(n: Node, depth: int) -> None:
+def _tree(n: Node, depth: int, out: list[list[Any]]) -> list[list[Any]]:
+    """Rows for n's dependency tree: kind (indented by depth), id, status."""
     for d in n.deps:
-        print("  " * depth + f"{d.name}  {_status(d, d.result, True)}")
-        _tree(d, depth + 1)
+        out.append([("  " * depth + d.kind._xf_kind, "bold"), (d.id[:12], "dim"), (_status(d, d.result, True), "status")])
+        _tree(d, depth + 1, out)
+    return out
+
+
+SHOW_PARTS = ("point", "rule", "id", "fp", "status", "path", "reason", "reads", "files", "fields", "deps")
+FILES_SHOWN = 12   # input files listed before `show` just counts them
+
+
+def _show_info(p: Any, n: Node | None, r: Any) -> dict[str, Any]:
+    """Everything `show` knows about one point, by part."""
+    info: dict[str, Any] = {"point": p.recipe()}
+    if n is None:
+        return {**info, "status": r.status, "reason": r.reason}
+    info.update(rule=n.rule.name, id=n.id, fp=n.fp, status=_status(n, r, True), reads=dict(n.reads),
+                files={f: h for f, h in n.file_hashes.items()},
+                deps=[{"kind": d.kind._xf_kind, "id": d.id, "status": _status(d, d.result, True)} for d in n.deps])
+    if isinstance(r, Artifact):
+        info.update(path=r.out, fields=fields(r))
+    elif isinstance(r, Outcome):
+        info["reason"] = r.reason
+    return info
+
+
+def _part(info: dict[str, Any], part: str) -> Any:
+    """`part` of a show: a section (reads, files, ...) or one value of one (reads.KEY, fields.NAME)."""
+    section, _, key = part.partition(".")
+    if section not in SHOW_PARTS:
+        raise FlowError(f"no part {part!r}; parts: {', '.join(SHOW_PARTS)}, reads.KEY, fields.NAME{suggest(section, SHOW_PARTS)}")
+    if section not in info:
+        raise FlowError(f"{part!r}: this artifact has no {section} (status {info.get('status')})")
+    v = info[section]
+    if not key:
+        return v
+    if not isinstance(v, dict) or key not in v:
+        have = list(v) if isinstance(v, dict) else []
+        raise FlowError(f"no {section} {key!r}; {section}: {', '.join(have) or 'none'}{suggest(key, have)}")
+    return v[key]
+
+
+def _assign(recipe: dict[str, Any]) -> str:
+    """Command-line assignments that give the point `recipe`."""
+    def one(k: str, v: Any) -> str:
+        if isinstance(v, str) and v and not set(v) & set(",*"):
+            return f"{k}={v}"
+        if isinstance(v, (bool, int, float)):   # parsed by the key's declared type
+            return f"{k}={json.dumps(v)}"
+        return f"{k}:={json.dumps(v)}"
+    return " ".join(shlex.quote(one(k, v)) for k, v in recipe.items())
 
 
 def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow show`: id, fp, status, reads, dep tree, fields and paths, without building."""
+    """`xflow show`: id, fp, status, reads, input files, fields and dep tree, without building.
+    Long values are shortened unless -v; --part prints one part (or one value) in full."""
     kind = flow.kind(a.kind)
     points, _ = flow.expand(parse_assignments(flow.schema(), a.assign))
     with _results_only_on_stdout():
         rows = Engine(flow, dry=True).run(kind, points)
-    for p, n, r in rows:
-        print(f"point:  {p}")
-        if n is None:
-            print(f"status: {r.status}: {r.reason}\n")
+    infos = [_show_info(p, n, r) for p, n, r in rows]
+    parts = getattr(a, "part", None) or []
+    if getattr(a, "json", False):
+        data = [{q: _part(i, q) for q in parts} if parts else i for i in infos]
+        print(json.dumps(data if len(data) != 1 else data[0], indent=1, default=str))
+        return 0
+    for idx, ((p, n, r), info) in enumerate(zip(rows, infos)):
+        title = f"{term.style(kind._xf_kind, 'bold')}  {_point(info['point'])}"
+        if parts:
+            for q in parts:
+                v = _part(info, q)
+                if len(infos) > 1 or len(parts) > 1:
+                    print(term.style(f"# {kind._xf_kind} {_point(info['point'])}: {q}", "dim"))
+                if q == "files":
+                    print(term.table([[(h, "dim"), f] for f, h in v.items()], indent=0))
+                elif q == "deps":
+                    print(term.table(_tree(n, 0, []), indent=0)) if n else None
+                elif q == "status":
+                    print(term.status(v))
+                else:
+                    print(term.items(v, _rel))
             continue
-        print(f"rule:   {n.rule.name}\nid:     {n.id}\nfp:     {n.fp}\nstatus: {_status(n, r, True)}")
-        print("reads:" + "".join(f"\n  {k} = {v!r}" for k, v in n.reads.items()))
-        if n.file_hashes:
-            print("files:" + "".join(f"\n  {f}  {h}" for f, h in n.file_hashes.items()))
-        if isinstance(r, Artifact):
-            print(f"path:   {_rel(r.out)}")
-            print("fields:" + "".join(f"\n  {k} = {v!r}" for k, v in fields(r).items()))
-        elif isinstance(r, Outcome):
-            print(f"reason: {r.reason}")
-        print("deps:")
-        _tree(n, 1)
-        print()
+        print(("\n" if idx else "") + title)
+        short: list[str] = []
+
+        def val(v: Any, where: str) -> str:
+            if a.verbose:
+                return term.fmt(v, _rel)
+            text, cut = term.brief(v, _rel)
+            if cut:
+                short.append(where)
+            return text
+        top = [[("status", "dim"), (info["status"], "status")]]
+        for k in ("rule", "id", "fp", "path", "reason"):
+            if info.get(k) is not None:
+                top.append([(k, "dim"), (_rel(info[k]) if k == "path" else str(info[k]),
+                                         "dim" if k in ("id", "fp") else "bold" if k == "rule" else None)])
+        print(term.table(top))
+        if n is None:
+            continue
+        print(term.head("  reads") + ("" if info["reads"] else term.style("  none", "dim")))
+        if info["reads"]:
+            print(term.table([[(k, "key"), val(v, f"reads.{k}")] for k, v in info["reads"].items()], indent=4))
+        files = info["files"]
+        print(term.head("  files") + term.style(f"  {len(files)}" if files else "  none", "dim"))
+        if files and (a.verbose or len(files) <= FILES_SHOWN):
+            print(term.table([[(h, "dim"), f] for f, h in files.items()], indent=4))
+        elif files:
+            short.append("files")
+        if "fields" in info:
+            print(term.head("  fields"))
+            print(term.table([[(k, "key"), val(v, f"fields.{k}")] for k, v in info["fields"].items()], indent=4))
+        print(term.head("  deps") + ("" if n.deps else term.style("  none", "dim")))
+        if n.deps:
+            print(term.table(_tree(n, 0, []), indent=4))
+        if short:
+            cmd = f"xflow show {kind._xf_kind} {_assign(info['point'])}".rstrip()
+            print(term.style(f"  shortened: {', '.join(short)}. One in full: {cmd} --part {short[0]}; all: -v", "dim"))
     return 0
 
 
 def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow ls`: groups, params, kinds, rules and actions by module, resources (--json: all)."""
+    """`xflow ls`: groups, params, kinds, rules and actions by module, resources (--json: all).
+    Long values (a domain, a variant's list) are shortened unless -v."""
     d = flow.describe()
     if a.json:
         print(json.dumps(d, indent=1))
         return 0
-    print("groups:")
+    val = (lambda v: term.fmt(v)) if getattr(a, "verbose", False) else (lambda v: term.brief(v)[0])
+    first = lambda doc: (doc or "").strip().splitlines()[0] if (doc or "").strip() else ""
+    print(term.head("groups"))
     for k, g in d["groups"].items():
-        print(f"  {k}")
-        for name, v in g["variants"].items():
-            vals = ", ".join(f"{f}={x!r}" for f, x in v["values"].items())
-            print(f"    {name}{' (default)' if name == g['default'] else ''}{': ' + vals if vals else ''}")
-    print("params:")
-    for ns, p in d["params"].items():
-        for f, x in p["fields"].items():
-            dom = f"  domain: {x['domain']}" if "domain" in x else ""
-            print(f"  {ns}.{f}: {x['type']} = {x['default']!r}{dom}")
+        cols = [f for f in g["fields"] if any(f in v["values"] for v in g["variants"].values())]
+        mark = lambda name: ("default", "dim") if name == g["default"] else ""
+        if not cols:   # variants alone: a line
+            names = [n + (term.style(" (default)", "dim") if n == g["default"] else "") for n in g["variants"]]
+            print(f"  {term.style(k, 'bold')}  " + ", ".join(names))
+            continue
+        print(f"  {term.style(k, 'bold')}")
+        print(term.table([[(name, "key"), mark(name)] + [val(v["values"][f]) if f in v["values"] else ("–", "dim")
+                                                         for f in cols] for name, v in g["variants"].items()],
+                         header=["variant", "", *cols], indent=4))
+    print(term.head("params"))
+    print(term.table([[(f"{ns}.{f}", "key"), (x["type"], "dim"), val(x["default"]),
+                       (val(x["domain"]), "dim") if "domain" in x else ""]
+                      for ns, p in d["params"].items() for f, x in p["fields"].items()],
+                     header=["param", "type", "default", "domain"]))
     if d["derived"]:
-        print("derived:\n" + "\n".join(f"  {k}" for k in d["derived"]))
-    print("kinds:")
-    for name, k in d["kinds"].items():
-        print(f"  {name}: " + ", ".join(f"{f}: {t}" for f, t in k["fields"].items()))
+        print(term.head("derived") + "  " + term.style(", ".join(d["derived"]), "dim"))
+    print(term.head("kinds"))
+    print(term.table([[(name, "bold") if i == 0 else "", (f, "key"), (t, "dim")]
+                      for name, k in d["kinds"].items() for i, (f, t) in enumerate(k["fields"].items() or [("", "")])],
+                     header=["kind", "field", "type"]))
+    res = lambda r: ", ".join(f"{k}={v}" for k, v in r.get("resources", {}).items())
     for title in ("rules", "actions"):
         modules: dict[str, list] = {}
         for r in d[title]:
             modules.setdefault(r["module"], []).append(r)
-        if modules:
-            print(f"{title}:")
-        for m, rs in modules.items():
-            print(f"  {m}")
-            for r in rs:
-                when = f" (when={', '.join(r['when'])})" if r["when"] else ""
-                res = ", ".join(f"{k}={v}" for k, v in r.get("resources", {}).items())
-                print(f"    {r['name']}{when}" + (f" -> {r['kind']}{'  sticky' if r['sticky'] else ''}"
-                                                  f"  [{res}]" if "kind" in r else ""))
-    print("resources: " + ", ".join(f"{k}={v}" for k, v in d["resources"].items()))
+        if not modules:
+            continue
+        print(term.head(title))
+        rows: list[Any] = []
+        for m, rs in modules.items():   # one table, so columns line up across modules
+            if m:
+                rows.append(m)
+            rows += [[(r["name"], "bold"), (r["kind"], "key"), (", ".join(r["when"]), "dim"),
+                      ("sticky", "warn") if r["sticky"] else "", (res(r), "dim"), (first(r["doc"]), "dim")]
+                     if title == "rules" else
+                     [(r["name"], "bold"), (", ".join(r["when"]), "dim"), (first(r["doc"]), "dim")] for r in rs]
+        print(term.table(rows, header=["rule", "makes", "when", "", "resources", "about"] if title == "rules"
+                         else ["action", "when", "about"], indent=4))
+    print(term.head("resources") + "  " + "  ".join(f"{term.style(k, 'key')}={v}" for k, v in d["resources"].items()))
     return 0
 
 
@@ -275,11 +388,17 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--stale", choices=("auto", "reuse", "rebuild"), default="auto")
         g.add_argument("--force", metavar="K1,K2", help="rebuild these kinds even when fresh")
         g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
+    sh = sub.choices["show"]
+    sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")
+    sh.add_argument("--part", action="append", metavar="PART",
+                    help="print one part in full: reads, files, fields, deps, ..., or reads.KEY, fields.NAME (repeatable)")
+    sh.add_argument("--json", action="store_true", help="print it (or the parts) as JSON")
     g = sub.choices["get"]
     g.add_argument("--link", metavar="DIR", help="symlink results to DIR/<k=v,...>")
     g.add_argument("--json", action="store_true", help="print results as JSON")
-    sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations"
-                   ).add_argument("--json", action="store_true", help="everything, as JSON")
+    ls = sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations")
+    ls.add_argument("--json", action="store_true", help="everything, as JSON")
+    ls.add_argument("-v", "--verbose", action="store_true", help="show long values (domains, lists) in full")
     sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
     a = ap.parse_args(argv)
     global _CWD

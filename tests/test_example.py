@@ -1,5 +1,6 @@
 """M6 acceptance: the example project driven through the real `xflow` command line."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,6 @@ def test_other_spec_commands(xflow):
     rows = (d / "results/icache_sweep/sweep.csv").read_text().splitlines()
     assert len(rows) == 1 + 4 * 3 and tools.count("gcc") == 3
     p, tools = run("show", "cycles", "sw.bench=coremark")
-    assert p.returncode == 0 and "status: fresh -> use" in p.stdout and tools == []
+    assert p.returncode == 0 and re.search(r"status\s+fresh -> use", p.stdout) and tools == []
     p, tools = run("get", "closed_bitstream", "target=sky130")
     assert p.returncode == 0 and "n/a" in p.stdout
