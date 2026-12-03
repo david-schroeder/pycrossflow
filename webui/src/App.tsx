@@ -3,7 +3,7 @@ import { DEMO, api, type Describe, type NodeDetail, type State, type Status } fr
 import { CommandLine } from './CommandLine'
 import { Composer, type Prefill } from './Composer'
 import { GraphPane } from './Graph'
-import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pointMatch, searchMatch, searchText, type Filters } from './FilterPanel'
+import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pick, pickProps, pointMatch, searchMatch, searchText, type Filters } from './FilterPanel'
 import { LeftPane } from './LeftPane'
 import { RightPane, type LogTarget } from './RightPane'
 import { STATUS, STATUS_ORDER, lineage, load, pointLabels, save, withDeps } from './util'
@@ -107,11 +107,14 @@ export function App() {
     const req = state?.requests.find((r) => r.line === filters.request)
     if (req) { const keep = withDeps(nodes, req.nodes); ns = ns.filter((n) => keep.has(n.id)) }
     if (filters.statuses.size) ns = ns.filter((n) => filters.statuses.has(n.status))
+    if (filters.notStatuses.size) ns = ns.filter((n) => !filters.notStatuses.has(n.status))
     if (filters.kinds.size) ns = ns.filter((n) => filters.kinds.has(n.kind))
-    if (Object.keys(filters.point).length) ns = ns.filter((n) => pointMatch(n, filters))
+    if (filters.notKinds.size) ns = ns.filter((n) => !filters.notKinds.has(n.kind))
+    if (Object.keys(filters.point).length || Object.keys(filters.notPoint).length) ns = ns.filter((n) => pointMatch(n, filters))
     if (lineageOf && byId.has(lineageOf)) { const lin = lineage(nodes, lineageOf); ns = ns.filter((n) => lin.has(n.id)) }
     return ns
-  }, [nodes, filters.request, filters.statuses, filters.kinds, filters.point, filters.strict, lineageOf, state?.requests])
+  }, [nodes, filters.request, filters.statuses, filters.kinds, filters.point, filters.strict, filters.notStatuses,
+    filters.notKinds, filters.notPoint, lineageOf, state?.requests])
   const q = filters.search.trim().toLowerCase()
   const searching = q !== ''
   const texts = useMemo(() => (searching ? new Map(nodes.map((n) => [n.id, searchText(n)])) : null), [nodes, searching])
@@ -247,10 +250,12 @@ export function App() {
         </div>
         <div class="pills" aria-label="Status counts">
           {STATUS_ORDER.filter((s) => counts.has(s)).map((s) => {
-            const on = filters.statuses.has(s)
+            const { class: c, ...props } = pickProps(filters.statuses.has(s) ? 'on' : filters.notStatuses.has(s) ? 'not' : 'off', (hide) => {
+              const [statuses, notStatuses] = pick(filters.statuses, filters.notStatuses, s, hide)
+              setFilters({ ...filters, statuses, notStatuses })
+            }, STATUS[s].hint)
             return (
-              <button class={`pill t-${STATUS[s].tone}${on ? ' on' : ''}`} aria-pressed={on} title={`${STATUS[s].hint} (click to filter)`}
-                onClick={() => { const st = new Set(filters.statuses); on ? st.delete(s) : st.add(s); setFilters({ ...filters, statuses: st }) }}>
+              <button class={`pill t-${STATUS[s].tone}${c}`} {...props}>
                 <i class="dot" />{counts.get(s)} <span class="lbl">{s}</span>
               </button>
             )

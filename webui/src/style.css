@@ -76,6 +76,9 @@ label.check { display: flex; gap: 7px; align-items: center; color: var(--muted);
 .pills { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; justify-content: center; }
 .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 12.5px; font-variant-numeric: tabular-nums; background: transparent; }
 .pill.on, .chip.on { background: color-mix(in srgb, var(--tone, var(--accent)) 14%, var(--raised)); border-color: color-mix(in srgb, var(--tone, var(--accent)) 60%, transparent); }
+/* hidden by shift-click: struck through, dashed */
+.pill.not, .chip.not { color: var(--muted); border-style: dashed; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
+.pill.not .dot, .chip.not .dot { opacity: .45; }
 .actions { display: flex; gap: 6px; }
 .actions button { min-width: 34px; }
 

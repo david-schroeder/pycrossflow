@@ -4,10 +4,14 @@ import { STATUS, STATUS_ORDER, fmtValue } from './util'
 
 export interface Filters {
   search: string
-  statuses: Set<Status>
+  statuses: Set<Status>             // show only these (none: all)
   kinds: Set<string>
   point: Record<string, string[]>   // key -> values; an artifact must use one of them
   strict: boolean                   // also hide artifacts that don't use a filtered key
+  // hidden by shift-clicking their chip
+  notStatuses: Set<Status>
+  notKinds: Set<string>
+  notPoint: Record<string, string[]>   // key -> values; an artifact using one is hidden
   hide: boolean
   lineage: boolean
   request: string | null
@@ -15,12 +19,14 @@ export interface Filters {
 
 export const NO_FILTERS: Filters = {
   search: '', statuses: new Set(), kinds: new Set(), point: {}, strict: false, hide: false, lineage: false, request: null,
+  notStatuses: new Set(), notKinds: new Set(), notPoint: {},
 }
 
 /** How many filters are on (for badges). */
 export function activeFilters(f: Filters): number {
+  const values = (r: Record<string, string[]>) => Object.values(r).reduce((a, v) => a + v.length, 0)
   return (f.search ? 1 : 0) + f.statuses.size + f.kinds.size + (f.lineage ? 1 : 0) + (f.request ? 1 : 0) +
-    Object.values(f.point).reduce((a, v) => a + v.length, 0)
+    values(f.point) + f.notStatuses.size + f.notKinds.size + values(f.notPoint)
 }
 
 /** All filters off; display preferences (hide, strict) kept. */
@@ -39,7 +45,35 @@ export function pointMatch(n: GNode, f: Filters): boolean {
     }
     if (!used.some((v) => vals.includes(fmtValue(v)))) return false
   }
+  for (const [k, vals] of Object.entries(f.notPoint)) {
+    if (n.uses?.[k]?.some((v) => vals.includes(fmtValue(v)))) return false
+  }
   return true
+}
+
+/** A filter chip's state: showing only what it matches, hiding it, or neither. */
+export type Pick = 'on' | 'not' | 'off'
+
+/** Click shows only what a chip matches (with the other chips that are on); shift-click (or
+ *  right-click, long-press on phones) hides it. A plain click on a hidden chip unhides it.
+ *  Returns the new (shown, hidden) sets. */
+export function pick<T>(on: Set<T>, off: Set<T>, v: T, hide: boolean): [Set<T>, Set<T>] {
+  const a = new Set(on), b = new Set(off)
+  if (hide) { a.delete(v); b.has(v) ? b.delete(v) : b.add(v) }
+  else if (b.has(v)) b.delete(v)
+  else a.has(v) ? a.delete(v) : a.add(v)
+  return [a, b]
+}
+
+/** Props of a chip (or pill) that `pick`s: its look, state for assistive tech, and clicks. */
+export function pickProps(state: Pick, onPick: (hide: boolean) => void, title: string) {
+  return {
+    class: state === 'off' ? '' : ` ${state}`,
+    'aria-pressed': state === 'on',
+    title: `${title}${title ? '. ' : ''}${state === 'not' ? 'Hidden: click to show again' : 'Click: show only these; shift-click: hide them'}`,
+    onClick: (e: MouseEvent) => onPick(e.shiftKey),
+    onContextMenu: (e: MouseEvent) => { e.preventDefault(); onPick(true) },
+  }
 }
 
 /** The text search looks in, lowercased: kind, rule, and each point and used value as key=value.
@@ -55,11 +89,6 @@ export function searchMatch(n: GNode, q: string, text: string): boolean {
   return n.id.startsWith(q) || text.includes(q)
 }
 
-function toggle<T>(s: Set<T>, v: T): Set<T> {
-  const n = new Set(s)
-  n.has(v) ? n.delete(v) : n.add(v)
-  return n
-}
 
 interface Props {
   nodes: GNode[]
@@ -86,22 +115,29 @@ export function FilterPanel(p: Props) {
       <div class="fgroup">
         <div class="flabel">Status</div>
         <div class="chips" aria-label="Status filter">
-          {STATUS_ORDER.filter((s) => statuses.has(s)).map((s) => (
-            <button class={`chip t-${STATUS[s].tone}${f.statuses.has(s) ? ' on' : ''}`} aria-pressed={f.statuses.has(s)}
-              title={STATUS[s].hint} onClick={() => set({ statuses: toggle(f.statuses, s) })}>
-              <i class="dot" />{s} <span class="n">{statuses.get(s)}</span>
-            </button>
-          ))}
+          {STATUS_ORDER.filter((s) => statuses.has(s) || f.notStatuses.has(s)).map((s) => {
+            const { class: c, ...props } = pickProps(f.statuses.has(s) ? 'on' : f.notStatuses.has(s) ? 'not' : 'off', (hide) => {
+              const [statuses, notStatuses] = pick(f.statuses, f.notStatuses, s, hide)
+              set({ statuses, notStatuses })
+            }, STATUS[s].hint)
+            return (
+              <button class={`chip t-${STATUS[s].tone}${c}`} {...props}>
+                <i class="dot" />{s} <span class="n">{statuses.get(s) ?? 0}</span>
+              </button>
+            )
+          })}
         </div>
       </div>
       <div class="fgroup">
         <div class="flabel">Kind</div>
         <div class="chips" aria-label="Kind filter">
-          {[...kinds.entries()].sort().map(([k, c]) => (
-            <button class={`chip${f.kinds.has(k) ? ' on' : ''}`} aria-pressed={f.kinds.has(k)} onClick={() => set({ kinds: toggle(f.kinds, k) })}>
-              {k} <span class="n">{c}</span>
-            </button>
-          ))}
+          {[...kinds.entries()].sort().map(([k, n]) => {
+            const { class: c, ...props } = pickProps(f.kinds.has(k) ? 'on' : f.notKinds.has(k) ? 'not' : 'off', (hide) => {
+              const [kinds, notKinds] = pick(f.kinds, f.notKinds, k, hide)
+              set({ kinds, notKinds })
+            }, '')
+            return <button class={`chip${c}`} {...props}>{k} <span class="n">{n}</span></button>
+          })}
         </div>
       </div>
       <PointFilter {...p} />
@@ -151,13 +187,14 @@ function PointFilter(p: Props) {
     return out
   }, [index, p.nodes])
   const keys = [...index.keys()].sort((a, b) => Number(a.includes('.')) - Number(b.includes('.')) || a.localeCompare(b))
-  const shown = keys.filter((k) => all || (f.point[k]?.length ?? 0) > 0 || ((index.get(k)?.size ?? 0) > 1 && !mirrors.has(k)))
-  const toggleValue = (k: string, v: string) => {
-    const cur = f.point[k] ?? []
-    const next = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v]
-    const point = { ...f.point, [k]: next }
-    if (!next.length) delete point[k]
-    p.setFilters({ ...f, point })
+  const shown = keys.filter((k) => all || (f.point[k]?.length ?? 0) > 0 || (f.notPoint[k]?.length ?? 0) > 0 ||
+    ((index.get(k)?.size ?? 0) > 1 && !mirrors.has(k)))
+  const pickValue = (k: string, v: string, hide: boolean) => {
+    const [on, off] = pick(new Set(f.point[k] ?? []), new Set(f.notPoint[k] ?? []), v, hide)
+    const point = { ...f.point, [k]: [...on] }, notPoint = { ...f.notPoint, [k]: [...off] }
+    if (!on.size) delete point[k]
+    if (!off.size) delete notPoint[k]
+    p.setFilters({ ...f, point, notPoint })
   }
   if (!keys.length) return null
   return (
@@ -174,13 +211,15 @@ function PointFilter(p: Props) {
                 // most used first; a key with many values shows the first few and the ones picked
                 const vals = [...index.get(k)!.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], undefined, { numeric: true }))
                 const more = vals.length > MAX_VALUES && !open.has(k)
-                const shownVals = more ? vals.filter(([v], i) => i < MAX_VALUES || f.point[k]?.includes(v)) : vals
+                const picked = (v: string) => f.point[k]?.includes(v) || f.notPoint[k]?.includes(v)
+                const shownVals = more ? vals.filter(([v], i) => i < MAX_VALUES || picked(v)) : vals
                 return [
-                  ...shownVals.map(([v, c]) => {
-                    const on = f.point[k]?.includes(v) ?? false
+                  ...shownVals.map(([v, count]) => {
+                    const state = f.point[k]?.includes(v) ? 'on' : f.notPoint[k]?.includes(v) ? 'not' : 'off'
+                    const { class: c, ...props } = pickProps(state, (hide) => pickValue(k, v, hide), `${k}=${v}`)
                     return (
-                      <button class={`chip val${on ? ' on' : ''}`} aria-pressed={on} title={`${k}=${v}`} onClick={() => toggleValue(k, v)}>
-                        <span class="v">{v}</span> <span class="n">{c}</span>
+                      <button class={`chip val${c}`} {...props}>
+                        <span class="v">{v}</span> <span class="n">{count}</span>
                       </button>
                     )
                   }),
