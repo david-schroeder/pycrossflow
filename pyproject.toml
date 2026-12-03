@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycrossflow"
-version = "0.3.0"
+version = "0.3.1"
 description = "Minimal parameter-space flow framework for hardware design flows"
 requires-python = ">=3.11"
 dependencies = []
