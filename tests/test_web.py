@@ -149,9 +149,10 @@ def test_node_details_and_log(app):
 
 def test_text_commands(app):
     job = wait(app, app.command("ls")["job"])
-    assert job.status == "done" and "groups:" in job.output and "hello" in job.output
+    assert job.status == "done" and job.output.startswith("groups\n") and "hello" in job.output
+    assert "\x1b[" not in job.output                              # captured: no terminal styles
     job = wait(app, app.command("show elf sw.bench=dhrystone")["job"])
-    assert "status: missing -> build" in job.output
+    assert re.search(r"status\s+missing -> build", job.output)
 
 
 def test_live_status_and_action_log(app):
@@ -384,7 +385,7 @@ def test_jobs_carry_structured_results(app):
 
     job = wait(app, app.command("show cycles sw.bench=median")["job"])
     (row,) = job.json()["result"]["rows"]
-    assert job.status == "done" and "point:" in job.output       # the CLI's text too
+    assert job.status == "done" and re.search(r"status\s+missing -> build", job.output)   # the CLI's text too
     assert row["status"] == "missing" and row["action"] == "build" and row["fp"] and row["id"]
 
     job = wait(app, app.command("do hello sw.bench=coremark")["job"])
