@@ -102,8 +102,8 @@ def _table(rows: list[list[str]]) -> str:
 
 
 def _graph(eng: Engine) -> None:
-    print(term.table([[(n.kind._xf_kind, "bold"), (n.id[:12], "dim"), (_status(n, n.result, True), "status"),
-                       _point(n.point.recipe())] for n in eng.graph()], header=["kind", "id", "status", "point"], indent=0))
+    print(term.table([[(n.kind._xf_kind, "label"), (n.id[:12], "dim"), (_status(n, n.result, True), "status"),
+                       (_point(n.point.recipe()), "dim")] for n in eng.graph()], header=["kind", "id", "status", "point"], indent=0))
 
 
 def _point(recipe: dict[str, Any]) -> str:
@@ -116,7 +116,7 @@ def _summary(eng: Engine) -> list[Node]:
     counts = {s: sum(n.final() == s for n in eng.graph())
               for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}
     err = sys.stderr
-    print(term.style("summary:", "bold", err) + " " + ", ".join(
+    print(term.style("summary:", "label", err) + " " + ", ".join(
         f"{v} {term.style(k, term.TONES[k], err)}" for k, v in counts.items() if v or k == "built"), file=err)
     bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")]
     for n in bad:
@@ -140,9 +140,9 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
                            **({"path": str(r.out), "fields": fields(r)} if isinstance(r, Artifact)
                               else {"reason": r.reason})} for p, n, r in rows], indent=1, default=str))
     else:
-        print(term.table([[_fmt(p.recipe()[k]) for k in swept] + [
+        print(term.table([[(_fmt(p.recipe()[k]), "label") for k in swept] + [
             (_status(n, r, a.dry), "status"),
-            (_rel(r.out), None) if isinstance(r, Artifact) else (r.reason, "dim")] for p, n, r in rows],
+            (_rel(r.out), "value") if isinstance(r, Artifact) else (r.reason, "dim")] for p, n, r in rows],
             header=[*swept, "status", "path"], indent=0))
     if a.link and not a.dry:
         d = Path(a.link)
@@ -188,7 +188,7 @@ def cmd_do(flow: Flow, a: argparse.Namespace) -> int:
 def _tree(n: Node, depth: int, out: list[list[Any]]) -> list[list[Any]]:
     """Rows for n's dependency tree: kind (indented by depth), id, status."""
     for d in n.deps:
-        out.append([("  " * depth + d.kind._xf_kind, "bold"), (d.id[:12], "dim"), (_status(d, d.result, True), "status")])
+        out.append([("  " * depth + d.kind._xf_kind, "label"), (d.id[:12], "dim"), (_status(d, d.result, True), "status")])
         _tree(d, depth + 1, out)
     return out
 
@@ -253,14 +253,14 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
         print(json.dumps(data if len(data) != 1 else data[0], indent=1, default=str))
         return 0
     for idx, ((p, n, r), info) in enumerate(zip(rows, infos)):
-        title = f"{term.style(kind._xf_kind, 'bold')}  {_point(info['point'])}"
+        title = f"{term.head(kind._xf_kind)}  {term.style(_point(info['point']), 'value')}"
         if parts:
             for q in parts:
                 v = _part(info, q)
                 if len(infos) > 1 or len(parts) > 1:
                     print(term.style(f"# {kind._xf_kind} {_point(info['point'])}: {q}", "dim"))
                 if q == "files":
-                    print(term.table([[(h, "dim"), f] for f, h in v.items()], indent=0))
+                    print(term.table([[(h, "dim"), (f, "label")] for f, h in v.items()], indent=0))
                 elif q == "deps":
                     print(term.table(_tree(n, 0, []), indent=0)) if n else None
                 elif q == "status":
@@ -278,26 +278,26 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
             if cut:
                 short.append(where)
             return text
-        top = [[("status", "dim"), (info["status"], "status")]]
+        top = [[("status", "label"), (info["status"], "status")]]
         for k in ("rule", "id", "fp", "path", "reason"):
             if info.get(k) is not None:
-                top.append([(k, "dim"), (_rel(info[k]) if k == "path" else str(info[k]),
-                                         "dim" if k in ("id", "fp") else "bold" if k == "rule" else None)])
+                top.append([(k, "label"), (_rel(info[k]) if k == "path" else str(info[k]),
+                                           "dim" if k in ("id", "fp") else "value")])
         print(term.table(top))
         if n is None:
             continue
         print(term.head("  reads") + ("" if info["reads"] else term.style("  none", "dim")))
         if info["reads"]:
-            print(term.table([[(k, "key"), val(v, f"reads.{k}")] for k, v in info["reads"].items()], indent=4))
+            print(term.table([[(k, "label"), (val(v, f"reads.{k}"), "value")] for k, v in info["reads"].items()], indent=4))
         files = info["files"]
         print(term.head("  files") + term.style(f"  {len(files)}" if files else "  none", "dim"))
         if files and (a.verbose or len(files) <= FILES_SHOWN):
-            print(term.table([[(h, "dim"), f] for f, h in files.items()], indent=4))
+            print(term.table([[(h, "dim"), (f, "label")] for f, h in files.items()], indent=4))
         elif files:
             short.append("files")
         if "fields" in info:
             print(term.head("  fields"))
-            print(term.table([[(k, "key"), val(v, f"fields.{k}")] for k, v in info["fields"].items()], indent=4))
+            print(term.table([[(k, "label"), (val(v, f"fields.{k}"), "value")] for k, v in info["fields"].items()], indent=4))
         print(term.head("  deps") + ("" if n.deps else term.style("  none", "dim")))
         if n.deps:
             print(term.table(_tree(n, 0, []), indent=4))
@@ -321,22 +321,22 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
         cols = [f for f in g["fields"] if any(f in v["values"] for v in g["variants"].values())]
         mark = lambda name: ("default", "dim") if name == g["default"] else ""
         if not cols:   # variants alone: a line
-            names = [n + (term.style(" (default)", "dim") if n == g["default"] else "") for n in g["variants"]]
-            print(f"  {term.style(k, 'bold')}  " + ", ".join(names))
+            names = [term.style(n, "value") + (term.style(" (default)", "dim") if n == g["default"] else "") for n in g["variants"]]
+            print(f"  {term.style(k, 'sub')}  " + ", ".join(names))
             continue
-        print(f"  {term.style(k, 'bold')}")
-        print(term.table([[(name, "key"), mark(name)] + [val(v["values"][f]) if f in v["values"] else ("–", "dim")
+        print(f"  {term.style(k, 'sub')}")
+        print(term.table([[(name, "label"), mark(name)] + [(val(v["values"][f]), "value") if f in v["values"] else ("–", "dim")
                                                          for f in cols] for name, v in g["variants"].items()],
                          header=["variant", "", *cols], indent=4))
     print(term.head("params"))
-    print(term.table([[(f"{ns}.{f}", "key"), (x["type"], "dim"), val(x["default"]),
+    print(term.table([[(f"{ns}.{f}", "label"), (x["type"], "dim"), (val(x["default"]), "value"),
                        (val(x["domain"]), "dim") if "domain" in x else ""]
                       for ns, p in d["params"].items() for f, x in p["fields"].items()],
                      header=["param", "type", "default", "domain"]))
     if d["derived"]:
-        print(term.head("derived") + "  " + term.style(", ".join(d["derived"]), "dim"))
+        print(term.head("derived") + "  " + ", ".join(term.style(k, "label") for k in d["derived"]))
     print(term.head("kinds"))
-    print(term.table([[(name, "bold") if i == 0 else "", (f, "key"), (t, "dim")]
+    print(term.table([[(name, "label") if i == 0 else "", (f, "value"), (t, "dim")]
                       for name, k in d["kinds"].items() for i, (f, t) in enumerate(k["fields"].items() or [("", "")])],
                      header=["kind", "field", "type"]))
     res = lambda r: ", ".join(f"{k}={v}" for k, v in r.get("resources", {}).items())
@@ -351,13 +351,14 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
         for m, rs in modules.items():   # one table, so columns line up across modules
             if m:
                 rows.append(m)
-            rows += [[(r["name"], "bold"), (r["kind"], "key"), (", ".join(r["when"]), "dim"),
-                      ("sticky", "warn") if r["sticky"] else "", (res(r), "dim"), (first(r["doc"]), "dim")]
+            rows += [[(r["name"], "label"), (r["kind"], "value"), (", ".join(r["when"]), "dim"),
+                      ("sticky", "value") if r["sticky"] else "", (res(r), "dim"), (first(r["doc"]), "dim")]
                      if title == "rules" else
-                     [(r["name"], "bold"), (", ".join(r["when"]), "dim"), (first(r["doc"]), "dim")] for r in rs]
+                     [(r["name"], "label"), (", ".join(r["when"]), "dim"), (first(r["doc"]), "dim")] for r in rs]
         print(term.table(rows, header=["rule", "makes", "when", "", "resources", "about"] if title == "rules"
                          else ["action", "when", "about"], indent=4))
-    print(term.head("resources") + "  " + "  ".join(f"{term.style(k, 'key')}={v}" for k, v in d["resources"].items()))
+    print(term.head("resources") + "  " + "  ".join(f"{term.style(k, 'label')}={term.style(str(v), 'value')}"
+                                                    for k, v in d["resources"].items()))
     return 0
 
 

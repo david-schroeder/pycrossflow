@@ -13,8 +13,16 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-_SGR = {"head": "1;36", "bold": "1", "dim": "2", "ok": "32", "warn": "33", "bad": "31", "run": "34", "key": "36"}
-_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# One style per role, the same in every table: a row's label bold, its main value(s) in the
+# highlight colour, the rest dim; statuses by tone. Section headers (and sub-headings: groups,
+# modules) have a style of their own, never the highlight colour: XFLOW_HEADERS picks it.
+_SGR = {"label": "1", "value": "36", "dim": "2", "ok": "32", "warn": "33", "bad": "31", "run": "34"}
+HEADERS = {   # name: (section header, sub-heading, header text transform)
+    "magenta": ("1;35", "35", str),
+    "underline": ("1;4", "1", str),
+    "bar": ("1;7", "1", lambda t: f" {t} "),
+    "caps": ("1", "1", str.upper),   # the terminal's own text colour: readable on dark and light
+}
 
 # statuses and actions by the colour they get
 TONES = {"fresh": "ok", "built": "ok", "use": "ok", "stale": "warn", "reused": "warn", "reuse": "warn",
@@ -32,9 +40,15 @@ def colors(stream: TextIO | None = None) -> bool:
     return bool(getattr(s, "isatty", lambda: False)()) and os.environ.get("TERM") != "dumb"
 
 
+def _headers() -> tuple[str, str, Any]:
+    return HEADERS.get(os.environ.get("XFLOW_HEADERS", ""), HEADERS["magenta"])
+
+
 def style(text: str, name: str | None, stream: TextIO | None = None) -> str:
-    """`text` in style `name` (head, bold, dim, ok, warn, bad, run, key), if styling is on."""
-    return f"\x1b[{_SGR[name]}m{text}\x1b[0m" if name and text.strip() and colors(stream) else text
+    """`text` in style `name` (label, value, dim, sub, ok, warn, bad, run), if styling is on."""
+    if not (name and text.strip() and colors(stream)):
+        return text
+    return f"\x1b[{_headers()[1] if name == 'sub' else _SGR[name]}m{text}\x1b[0m"
 
 
 def status(text: str, stream: TextIO | None = None) -> str:
@@ -43,8 +57,12 @@ def status(text: str, stream: TextIO | None = None) -> str:
 
 
 def head(text: str) -> str:
-    """A section header."""
-    return style(text, "head")
+    """A section header, in the style XFLOW_HEADERS picks (magenta, underline, bar or caps)."""
+    if not colors():
+        return text
+    sgr, _, shape = _headers()
+    lead = len(text) - len(text.lstrip())
+    return text[:lead] + f"\x1b[{sgr}m{shape(text[lead:])}\x1b[0m"
 
 
 def width() -> int | None:
@@ -52,7 +70,7 @@ def width() -> int | None:
     return shutil.get_terminal_size((100, 24)).columns if colors() or sys.stdout.isatty() else None
 
 
-Cell = str | tuple[str, str | None]   # text, or (text, style); style "status" colours each word
+Cell = str | tuple[str, str | None]   # text, or (text, role); role "status" colours each word
 
 
 def table(rows: list[list[Cell] | str], header: list[str] | None = None, indent: int = 2) -> str:
@@ -96,7 +114,7 @@ def table(rows: list[list[Cell] | str], header: list[str] | None = None, indent:
         cells = [paint(cut(t, w[i]), s[i]) + " " * (w[i] - len(cut(t, w[i]))) for i, t in enumerate(r)]
         out.append((" " * indent + "  ".join(cells)).rstrip())
     for i in sorted(headings):   # back in place (after the header line, if any)
-        out.insert(i + (1 if header else 0), " " * max(0, indent - 2) + style(headings[i], "dim"))
+        out.insert(i + (1 if header else 0), " " * max(0, indent - 2) + style(headings[i], "sub"))
     return "\n".join(out)
 
 
@@ -131,6 +149,6 @@ def items(v: Any, rel: Any = str) -> str:
     if isinstance(v, (list, tuple)):
         return "\n".join(rel(x) if isinstance(x, Path) else x if isinstance(x, str) else fmt(x, rel) for x in v)
     if isinstance(v, dict):
-        return table([[str(k), rel(x) if isinstance(x, Path) else x if isinstance(x, str) else fmt(x, rel)]
+        return table([[(str(k), "label"), (rel(x) if isinstance(x, Path) else x if isinstance(x, str) else fmt(x, rel), "value")]
                       for k, x in v.items()], indent=0)
     return rel(v) if isinstance(v, Path) else v if isinstance(v, str) else fmt(v, rel)

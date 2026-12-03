@@ -180,8 +180,9 @@ cycles  c787eb57185b  stale -> build  cpu=big sw.bench=hello
 `show` shortens long values (a list of hundreds of files, say) and only counts the input files
 when there are many. It says which, and how to see one in full: `--part fields.files`,
 `--part reads.cpu.top`, `--part files` (each file's hash, then its name), or `-v` for all of
-it. `--json` gives the same as JSON. On a terminal, output is coloured; `NO_COLOR=1` turns
-that off, and pipes get plain text.
+it. `--json` gives the same as JSON. On a terminal, output is coloured: labels bold, main
+values highlighted, the rest dim. `XFLOW_HEADERS=magenta|underline|bar|caps` picks how section
+headers look, `NO_COLOR=1` turns colours off, and pipes get plain text.
 
 An artifact has two hashes:
 

@@ -293,12 +293,19 @@ def test_terminal_styles_and_widths(monkeypatch, capsys):
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("FORCE_COLOR", raising=False)
     monkeypatch.delenv("CLICOLOR_FORCE", raising=False)
-    assert term.style("x", "bold") == "x"                                          # not a terminal
+    assert term.style("x", "label") == "x" and term.head("groups") == "groups"   # not a terminal
     monkeypatch.setenv("FORCE_COLOR", "1")
-    assert term.style("x", "bold") == "\x1b[1mx\x1b[0m" and term.style("", "bold") == ""
+    assert term.style("x", "label") == "\x1b[1mx\x1b[0m" and term.style("", "label") == ""
+    assert term.style("x", "value") == "\x1b[36mx\x1b[0m"
     assert "\x1b[32mfresh" in term.status("fresh -> use")
+    # section headers: never the highlight colour; XFLOW_HEADERS picks one of four styles
+    monkeypatch.delenv("XFLOW_HEADERS", raising=False)
+    assert term.head("  groups") == "  \x1b[1;35mgroups\x1b[0m"                  # magenta by default
+    for name, want in (("underline", "\x1b[1;4mgroups"), ("bar", "\x1b[1;7m groups "), ("caps", "\x1b[1mGROUPS")):
+        monkeypatch.setenv("XFLOW_HEADERS", name)
+        assert term.head("groups").startswith(want) and "36m" not in term.head("groups")
     monkeypatch.setenv("NO_COLOR", "1")
-    assert term.style("x", "bold") == "x"
+    assert term.style("x", "label") == "x"
     monkeypatch.delenv("NO_COLOR")
     monkeypatch.setenv("COLUMNS", "40")
     t = term.table([["a" * 30, "b" * 30, "c" * 30]], header=["one", "two", "three"])

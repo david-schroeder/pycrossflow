@@ -275,9 +275,19 @@ earlier number is given.
       widest others, down to their header. Output that isn't to a terminal is never cut:
       scripts get it whole.
     - **Styles:** only on a terminal, with `NO_COLOR` and `FORCE_COLOR` honoured, so pipes,
-      files and captured output stay plain text. Section headers are coloured; names are
-      bold; ids, types, docs and resources are dim; statuses use the tone of each word, so
-      "stale -> build" is yellow, then blue.
+      files and captured output stay plain text. Every table cell has one of three roles,
+      used the same way everywhere, so the eye learns where to look:
+      - **label** (bold): what the row is about, such as the rule, param, variant, kind or
+        file;
+      - **value** (cyan): its main value(s), such as what a rule makes, a default, a field
+        or read, a variant's settings;
+      - **dim:** the rest, such as types, ids, hashes, resources, docs and table headers.
+    - **Statuses** keep the tone of each word, so "stale -> build" is yellow, then blue.
+    - **Headers:** section headers, and the group and module sub-headings within them, never
+      use the value colour. `XFLOW_HEADERS` picks their style: `magenta` (the default),
+      `underline`, `bar` (reversed) or `caps` (bold, upper case, in the terminal's own text
+      colour). All four read on dark and light terminals; bright white, for one, would vanish
+      on a light one.
     - **Brief values:** long values are summarised (`[1534 entries: rtl/a.sv, …]`), and `show`
       counts input files beyond 12 instead of listing them. It names what it shortened and
       the command for one in full: `--part fields.files`. `-v` restores everything.

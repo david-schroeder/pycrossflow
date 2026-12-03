@@ -290,7 +290,7 @@ xflow gc                         # mark-and-sweep (§6)
 ```
 Output is meant for reading:
 - Listings are tables whose columns line up. On a terminal too narrow for them, the last column (free text) is cut first, then the widest others, marked `…`. Output that isn't to a terminal is never cut.
-- On a terminal, section headers, names, statuses and secondary details are styled. `NO_COLOR` turns that off and `FORCE_COLOR` forces it.
+- On a terminal, output is styled: section headers, labels (bold), main values (highlight colour), the rest dim, statuses by tone. `NO_COLOR` turns that off and `FORCE_COLOR` forces it. `XFLOW_HEADERS=magenta|underline|bar|caps` picks the section header style (default: `magenta`).
 - `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
 - `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
