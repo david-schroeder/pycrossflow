@@ -20,6 +20,8 @@ interface Props {
   related: Set<string> | null
   dir: 'LR' | 'TB'
   root?: string
+  highlight?: Set<string> | null              // lit up from elsewhere (a job's results, say)
+  focus?: { ids: string[]; n: number } | null // bring these into view (a new n each time)
   fitKey: string
   canHover: boolean
   onSelect: (id: string | null) => void
@@ -134,6 +136,7 @@ export function GraphPane(p: Props) {
     const onWheel = (e: WheelEvent) => {
       if ((e.target as Element).closest('.popover')) return   // let a long popover scroll
       e.preventDefault()
+      stopGlide()
       const r = el.getBoundingClientRect()
       zoomAt(Math.exp(-e.deltaY * 0.0016), e.clientX - r.left, e.clientY - r.top)
     }
@@ -149,6 +152,36 @@ export function GraphPane(p: Props) {
     applyView({ k, x: cx - ((cx - v.x) / v.k) * k, y: cy - ((cy - v.y) / v.k) * k })
   }
 
+  // bring `focus` into view: centered, at a readable zoom if it fits, else zoomed out to fit;
+  // a short glide (none with reduced motion), and no move at all if it's already in view
+  const glide = useRef(0)
+  const stopGlide = () => { cancelAnimationFrame(glide.current); glide.current = 0 }
+  useEffect(() => {
+    const el = wrap.current
+    const bs = (p.focus?.ids ?? []).map((id) => lay.boxes.get(id)).filter((b): b is NonNullable<typeof b> => !!b)
+    if (!el || !bs.length) return
+    const x0 = Math.min(...bs.map((b) => b.x)), y0 = Math.min(...bs.map((b) => b.y))
+    const x1 = Math.max(...bs.map((b) => b.x + b.w)), y1 = Math.max(...bs.map((b) => b.y + b.h))
+    const top = 56, bottom = 76, side = 24   // clear of the toolbar and the command line
+    const aw = el.clientWidth - 2 * side, ah = el.clientHeight - top - bottom
+    const v = view.current
+    const seen = (k: number, x: number, y: number) => x0 * k + x >= side && x1 * k + x <= side + aw && y0 * k + y >= top && y1 * k + y <= top + ah
+    if (v.k >= 0.6 && seen(v.k, v.x, v.y)) return
+    let k = Math.min(Math.max(v.k, 0.85), 1.25)
+    if ((x1 - x0) * k > aw || (y1 - y0) * k > ah) k = Math.max(0.05, Math.min(aw / (x1 - x0), ah / (y1 - y0)))
+    const to = { k, x: side + aw / 2 - ((x0 + x1) / 2) * k, y: top + ah / 2 - ((y0 + y1) / 2) * k }
+    stopGlide()
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return applyView(to)
+    const from = { ...v }, t0 = performance.now()
+    const step = (t: number) => {
+      const a = Math.min(1, (t - t0) / 320), e = 1 - (1 - a) ** 3
+      applyView({ k: from.k + (to.k - from.k) * e, x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e })
+      glide.current = a < 1 ? requestAnimationFrame(step) : 0
+    }
+    glide.current = requestAnimationFrame(step)
+    return stopGlide
+  }, [p.focus?.n, lay])
+
   // pan with one pointer, pinch-zoom with two; a press that doesn't move is a click
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const gesture = useRef<{ x0: number; y0: number; vx: number; vy: number; moved: boolean; id: string | null;
@@ -159,6 +192,7 @@ export function GraphPane(p: Props) {
   }
   const onDown = (e: PointerEvent) => {
     if ((e.target as Element).closest('.overlay')) return
+    stopGlide()
     wrap.current!.setPointerCapture(e.pointerId)
     pointers.current.set(e.pointerId, local(e))
     const v = view.current
@@ -252,7 +286,8 @@ export function GraphPane(p: Props) {
         </defs>
         <g ref={layer} transform={transform(v)}>
           {/* a window computed for the other mode (before the nodes arrived, say) would draw them all */}
-          {win && win.cull === cull && <Layer lay={lay} nodes={p.nodes} labels={p.labels} selected={p.selected} dim={p.dim} related={p.related} win={win} />}
+          {win && win.cull === cull && <Layer lay={lay} nodes={p.nodes} labels={p.labels} selected={p.selected} dim={p.dim}
+            related={p.related} hl={p.highlight ?? null} win={win} />}
         </g>
       </svg>
       {p.nodes.length === 0 && <div class="empty">{p.empty}</div>}
@@ -265,8 +300,8 @@ export function GraphPane(p: Props) {
       </div>
       {pop && box && (
         <Popover node={pop} info={info?.id === pop.id ? info : null} label={p.labels.get(pop.id) ?? ''} root={p.root}
-          x={(box.x + box.w) * v.k + v.x} y={box.y * v.k + v.y} left={box.x * v.k + v.x}
-          wrapW={wrap.current?.clientWidth ?? 0} touch={!p.canHover}
+          x={(box.x + box.w) * v.k + v.x} y={box.y * v.k + v.y} left={box.x * v.k + v.x} bottom={(box.y + box.h) * v.k + v.y}
+          wrapW={wrap.current?.clientWidth ?? 0} wrapH={wrap.current?.clientHeight ?? 0} touch={!p.canHover}
           onDetails={() => p.onDetails(pop.id)} />
       )}
     </div>
@@ -280,6 +315,7 @@ interface LayerProps {
   selected: string | null
   dim: Set<string> | null
   related: Set<string> | null
+  hl: Set<string> | null
   win: Win
 }
 
@@ -310,7 +346,8 @@ class Layer extends Component<LayerProps> {
       const faded = (p.dim?.has(n.id) ?? false) || (!!p.related && !p.related.has(n.id))
       out.push(
         <g key={n.id} data-id={n.id} transform={`translate(${b.x},${b.y})`}
-          class={`node t-${s.tone}${s.open ? ' open' : ''}${n.status === 'running' ? ' running' : ''}${n.id === p.selected ? ' sel' : ''}${faded ? ' faded' : ''}`}>
+          class={`node t-${s.tone}${s.open ? ' open' : ''}${n.status === 'running' ? ' running' : ''}${n.id === p.selected ? ' sel' : ''}${faded ? ' faded' : ''}${p.hl?.has(n.id) ? ' hl' : ''}`}>
+          {p.hl?.has(n.id) && <rect class="halo" x="-5" y="-5" width={b.w + 10} height={b.h + 10} rx="11" />}
           <rect class="body" width={b.w} height={b.h} rx="7" />
           <rect class="stripe" width="5" height={b.h - 2} x="1" y="1" rx="3" />
           <title>{`${n.kind} · ${n.status}${label ? ` · ${label}` : ''}`}</title>
@@ -339,7 +376,7 @@ class Layer extends Component<LayerProps> {
       if (!b || b.x + b.w < win.x0 || b.x > win.x1 || b.y + b.h < win.y0 || b.y > win.y1) continue
       const s = STATUS[n.status]
       const faded = (p.dim?.has(n.id) ?? false) || (!!p.related && !p.related.has(n.id))
-      add(`lod-node t-${s.tone}${s.open ? ' open' : ''}${n.id === p.selected ? ' sel' : ''}${faded ? ' faded' : ''}`,
+      add(`lod-node t-${s.tone}${s.open ? ' open' : ''}${n.id === p.selected ? ' sel' : ''}${faded ? ' faded' : ''}${p.hl?.has(n.id) ? ' hl' : ''}`,
         `M${b.x},${b.y}h${b.w}v${b.h}h${-b.w}z`)
     }
     return <>{[...paths].map(([cls, d]) => <path key={cls} class={cls} d={d.join('')} />)}</>
@@ -347,15 +384,28 @@ class Layer extends Component<LayerProps> {
 }
 
 function Popover(p: { node: GNode; info: NodeDetail | null; label: string; root?: string; x: number; y: number; left: number;
-  wrapW: number; touch: boolean; onDetails: () => void }) {
+  bottom: number; wrapW: number; wrapH: number; touch: boolean; onDetails: () => void }) {
   const n = p.node
   const s = STATUS[n.status]
-  const width = Math.min(300, p.wrapW - 24)   // and its top stays below the toolbar
+  const width = Math.min(300, p.wrapW - 24)
+  // beside the node, top below the toolbar; on a narrow touch screen, where beside would cover
+  // the node, below it (or above, if there's no room below, clear of the command line)
   const right = p.x + 10 + width < p.wrapW
-  const style = right ? { left: `${p.x + 10}px` } : { left: `${Math.max(12, Math.min(p.left - width - 10, p.wrapW - width - 12))}px` }
+  const besideLeft = p.left - width - 10 >= 12
+  let style: Record<string, string>
+  if (p.touch && !right && !besideLeft) {
+    const left = `${Math.max(12, Math.min(p.left, p.wrapW - width - 12))}px`
+    const top = Math.max(52, p.bottom + 8)
+    style = p.wrapH - p.bottom > 260 || p.y < p.wrapH / 2
+      ? { left, top: `${top}px`, maxHeight: `${Math.max(160, p.wrapH - top - 84)}px` }
+      : { left, bottom: `${Math.max(80, p.wrapH - p.y + 8)}px`, maxHeight: `${Math.max(160, p.y - 60)}px` }
+  } else {
+    style = { left: right ? `${p.x + 10}px` : `${Math.max(12, Math.min(p.left - width - 10, p.wrapW - width - 12))}px`,
+      top: `${Math.max(52, p.y)}px` }
+  }
   const fields = p.info?.fields ? Object.entries(p.info.fields) : []
   return (
-    <div class={`overlay popover${p.touch ? ' pinned' : ''}`} style={{ ...style, top: `${Math.max(52, p.y)}px`, width: `${width}px` }}
+    <div class={`overlay popover${p.touch ? ' pinned' : ''}`} style={{ ...style, width: `${width}px` }}
       role="dialog" aria-label={`${n.kind} details`}>
       <div class="pop-head">
         <strong>{n.kind}</strong>

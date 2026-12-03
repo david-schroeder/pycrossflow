@@ -175,6 +175,37 @@ async function desktop(browser, url, scheme) {
   await page.waitForSelector('.job.s-done', { timeout: 15000 })
   check((await page.locator('.job').first().innerText()).includes('built'), 'build job runs and reports built artifacts')
 
+  // its result: a row per point, linked to the graph
+  const row = page.locator('.job').first().locator('[data-testid=results] .res').first()
+  await row.waitFor()
+  const rowId = await row.getAttribute('data-id')
+  check(!!rowId && (await row.innerText()).includes('cycles') && await row.locator('.badge').innerText() === 'built',
+    'the result lists the point, its status and its fields')
+  check(await page.locator(`g.node.hl[data-id="${rowId}"]`).count() === 1, 'a finished get lights up its node in the graph')
+  const graphBox = await page.locator('[data-testid=graph]').boundingBox()
+  await page.waitForTimeout(500)   // the glide
+  const nb2 = await page.locator(`g.node[data-id="${rowId}"]`).boundingBox()
+  const inView = (b) => b && b.x >= graphBox.x && b.x + b.width <= graphBox.x + graphBox.width && b.y >= graphBox.y && b.y + b.height <= graphBox.y + graphBox.height
+  check(inView(nb2), 'and brings it into view')
+  await page.waitForTimeout(2600)   // the flash is over
+  await row.hover()
+  check(await page.locator(`g.node.hl[data-id="${rowId}"]`).count() === 1 && await page.locator('g.node.hl').count() === 1,
+    'hovering a result row lights up its node')
+  check(await page.locator('.chip.val.hl', { hasText: 'dhrystone' }).count() === 1, 'and its values among the filters')
+  await page.mouse.move(graphBox.x + 5, graphBox.y + graphBox.height - 5)   // pan the node away, then click the row
+  await page.mouse.down(); await page.mouse.move(graphBox.x + 5 - 900, graphBox.y + graphBox.height - 5, { steps: 6 }); await page.mouse.up()
+  await row.click()
+  await page.waitForTimeout(500)
+  check(inView(await page.locator(`g.node[data-id="${rowId}"]`).boundingBox()) && await page.locator(`g.node.sel[data-id="${rowId}"]`).count() === 1,
+    'clicking a result row selects its node and centers the graph on it')
+  check(await row.evaluate((r) => r.classList.contains('sel')), 'the selected node marks its result row')
+  await shot(page, 'desktop-job-result')
+  await page.fill('#cmd', 'show elf sw.bench=median')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.querySelector('.job')?.textContent?.includes('nothing was built'), null, { timeout: 15000 })
+  check((await page.locator('.job').first().locator('.res .badge').innerText()) !== '' && await page.locator('.job').first().locator('details.raw').count() === 1,
+    'show lists its planned result, with the text output folded away')
+
   // composer: plan a request
   await page.getByRole('button', { name: '+ New' }).click()
   await page.selectOption('#composer-target', 'elf')

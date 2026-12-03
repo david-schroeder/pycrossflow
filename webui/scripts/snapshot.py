@@ -16,6 +16,7 @@ import pycrossflow
 from pycrossflow.web import App
 
 app = App(pycrossflow.load())
+app.sync = True   # state() waits for the background plan
 for line in sys.argv[1:]:
     try:
         n = app.command(line).get("job")

@@ -95,6 +95,7 @@ interface Props {
   filters: Filters
   setFilters: (f: Filters) => void
   searchRef?: preact.RefObject<HTMLInputElement | null>
+  hlValues?: Record<string, string>   // values lit up from elsewhere (a job result under the pointer)
 }
 
 /** Search, status, kind and point filters: in the Browse pane, and in the phone's filter sheet. */
@@ -218,7 +219,7 @@ function PointFilter(p: Props) {
                     const state = f.point[k]?.includes(v) ? 'on' : f.notPoint[k]?.includes(v) ? 'not' : 'off'
                     const { class: c, ...props } = pickProps(state, (hide) => pickValue(k, v, hide), `${k}=${v}`)
                     return (
-                      <button class={`chip val${c}`} {...props}>
+                      <button class={`chip val${c}${p.hlValues?.[k] === v ? ' hl' : ''}`} {...props}>
                         <span class="v">{v}</span> <span class="n">{count}</span>
                       </button>
                     )

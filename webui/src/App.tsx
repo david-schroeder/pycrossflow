@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { DEMO, api, type Describe, type NodeDetail, type State, type Status } from './api'
+import { DEMO, api, resultIds, type Describe, type NodeDetail, type State, type Status } from './api'
 import { CommandLine } from './CommandLine'
 import { Composer, type Prefill } from './Composer'
 import { GraphPane } from './Graph'
 import { FilterPanel, NO_FILTERS, activeFilters, clearFilters, pick, pickProps, pointMatch, searchMatch, searchText, type Filters } from './FilterPanel'
 import { LeftPane } from './LeftPane'
-import { RightPane, type LogTarget } from './RightPane'
+import { RightPane, type Highlight, type LogTarget } from './RightPane'
 import { STATUS, STATUS_ORDER, lineage, load, pointLabels, save, withDeps } from './util'
 
 type Theme = 'auto' | 'light' | 'dark'
@@ -38,6 +38,9 @@ export function App() {
   const [composer, setComposer] = useState<Prefill | null>(null)
   const [filterSheet, setFilterSheet] = useState(false)
   const [log, setLog] = useState<LogTarget | null>(null)
+  const [hl, setHl] = useState<Highlight | null>(null)                 // under the pointer in the jobs pane
+  const [flash, setFlash] = useState<Highlight | null>(null)           // a job that just finished
+  const [focus, setFocus] = useState<{ ids: string[]; n: number } | null>(null)
   const [toast, setToast] = useState<{ text: string; tone: string } | null>(null)
   const mobile = useMedia('(max-width: 820px)')
   const canHover = useMedia('(hover: hover) and (pointer: fine)')
@@ -151,6 +154,37 @@ export function App() {
     setSelected(id)
     if (id && log?.id && log.id !== id) setLog(null)
   }
+  const openLog = (id: string) => {
+    setLog({ id, title: `log · ${byId.get(id)?.kind ?? id.slice(0, 8)}` })
+    if (mobile) setTab('jobs'); else setPanes((p) => ({ ...p, rightOpen: true }))
+  }
+
+  // center the graph on some nodes (a job's results), optionally selecting one; say if filters hide them
+  const focusOn = (ids: string[], sel?: string) => {
+    const shown = new Set(view.nodes.map((n) => n.id))
+    const hidden = ids.filter((id) => !shown.has(id)).length
+    if (hidden) showToast(`${hidden === ids.length ? 'They are' : `${hidden} of them are`} hidden by the filters`, 'warn')
+    if (sel) select(sel)
+    setFocus({ ids, n: Date.now() })
+    if (mobile) setTab('graph')
+  }
+
+  // a job that finishes brings its results into view, lit up for a moment
+  const seen = useRef(new Map<number, string>())
+  useEffect(() => {
+    for (const j of state?.jobs ?? []) {
+      const was = seen.current.get(j.n)
+      seen.current.set(j.n, j.status)
+      const ids = resultIds(j.result)
+      if (was === 'running' && j.status !== 'running' && ids.length && j.result?.type !== 'do') {
+        const mine = { ids: new Set(ids), values: {} }
+        setFocus({ ids, n: Date.now() })
+        setFlash(mine)
+        window.setTimeout(() => setFlash((f) => (f === mine ? null : f)), 2500)
+      }
+    }
+  }, [state?.jobs])
+  const lit = hl ?? flash
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -192,7 +226,7 @@ export function App() {
         <LeftPane state={state} describe={describe} filters={filters} setFilters={setFilters} selected={sel} detail={detail}
           dependents={dependents} onSelect={(id) => { select(id); if (mobile) setTab('graph') }} onCommand={runCommand}
           onUnwatch={async (line) => { try { await api.unwatch(line); if (filters.request === line) setFilters({ ...filters, request: null }); refresh() } catch (e) { showToast((e as Error).message, 'bad') } }}
-          onLog={(id) => { setLog({ id, title: `log · ${byId.get(id)?.kind ?? id.slice(0, 8)}` }); if (mobile) setTab('jobs'); else setPanes((p) => ({ ...p, rightOpen: true })) }}
+          onLog={openLog} hlValues={lit?.values}
           onCompose={(pre) => setComposer(pre ?? {})} searchRef={searchRef} />
       )}
     </aside>
@@ -201,7 +235,8 @@ export function App() {
     <aside class="pane right" aria-label="Jobs and output">
       {!mobile && <PaneHead title="Output" open={panes.rightOpen} side="right" onToggle={() => toggle('right')} />}
       {(mobile || panes.rightOpen) && (
-        <RightPane jobs={state?.jobs ?? []} log={log} setLog={setLog}
+        <RightPane jobs={state?.jobs ?? []} log={log} setLog={setLog} selected={selected} root={state?.project.root}
+          onHighlight={setHl} onFocus={focusOn} onLog={openLog}
           onClear={async () => { try { await api.clear(); refresh() } catch (e) { showToast((e as Error).message, 'bad') } }} />
       )}
     </aside>
@@ -212,6 +247,7 @@ export function App() {
         <div class="empty"><strong>Can't reach the project.</strong><p class="muted">{offline}. Is <code>xflow web</code> still running?</p></div>
       ) : (
         <GraphPane nodes={view.nodes} labels={labels} selected={selected} dim={view.dim} related={related} dir={dir} root={state?.project.root}
+          highlight={lit?.ids ?? null} focus={focus}
           fitKey={fitKey} canHover={canHover} onSelect={select} onDetails={() => setTab('browse')}
           onToggleDir={() => setDir(dir === 'LR' ? 'TB' : 'LR')} detail={getDetail}
           tools={<>
@@ -308,7 +344,7 @@ export function App() {
               <strong>Filters</strong>
               <button class="mini" aria-label="Close" onClick={() => setFilterSheet(false)}>×</button>
             </div>
-            <div class="sheet-body"><FilterPanel nodes={nodes} filters={filters} setFilters={setFilters} /></div>
+            <div class="sheet-body"><FilterPanel nodes={nodes} filters={filters} setFilters={setFilters} hlValues={lit?.values} /></div>
             <div class="sheet-foot">
               <span class="muted">{view.nodes.length} of {nodes.length} artifacts</span>
               <button class="primary" onClick={() => setFilterSheet(false)}>Show</button>
