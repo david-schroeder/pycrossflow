@@ -52,8 +52,10 @@ How the page stays fast with thousands of nodes:
   is instant.
 - **Labels** count the node pairs they tell apart without visiting the pairs, and are cached per
   kind. **Search** builds its index only while you type.
-- **Polls** with an unchanged response are dropped before parsing. The server reuses its last
-  plan while a job runs (see `App.state`).
+- **Polls** are cheap: an unchanged state is an empty 304, a changed one is gzipped, and an
+  unchanged response is dropped before parsing. The server plans in the background and never
+  makes a request wait (see `App.state`); until its first plan, the stored artifacts show as
+  `checking`.
 
 ## Demo build
 

@@ -4,7 +4,7 @@
 
 export type Status =
   | 'fresh' | 'built' | 'stale' | 'missing' | 'queued' | 'running'
-  | 'failed' | 'blocked' | 'infeasible' | 'pending' | 'orphan'
+  | 'failed' | 'blocked' | 'infeasible' | 'pending' | 'orphan' | 'checking'
 
 export interface GNode {
   id: string
@@ -46,6 +46,8 @@ export interface State {
   requests: Request[]
   jobs: Job[]
   busy: boolean
+  planning?: boolean     // the server is (re)planning in the background
+  plan_error?: string
 }
 
 export interface RuleInfo {

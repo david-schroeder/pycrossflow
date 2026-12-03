@@ -11,11 +11,13 @@ orphaned) plus the requests made from the UI ("watched" requests, kept in
 from __future__ import annotations
 
 import contextlib
+import gzip
+import hashlib
 import html
 import io
-import os
 import json
 import mimetypes
+import os
 import re
 import shlex
 import threading
@@ -35,8 +37,9 @@ from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
 from .store import Store
 
 STATIC = Path(__file__).parent / "webui"
-# seconds an idle page's polls reuse the last plan of the stored artifacts (see App.state)
-REPLAN = 30
+# seconds between checks for changed store entries and input files while an idle page polls
+# (at least 20 times what the last check took; see App.state)
+CHECK = 10
 LOG_CHUNK = 256 * 1024
 
 
@@ -65,6 +68,31 @@ class Job:
                 "log": self.action_log is not None}
 
 
+class Plan:
+    """A plan of the stored artifacts and the watched requests, made in the background, with
+    what it read (to tell when it's out of date) and the nodes as the page gets them (`json`)."""
+
+    def __init__(self, flow: Flow, engine: Engine, roots: list[Node], lines: tuple[str, ...],
+                 requests: list[dict[str, Any]], nodes: dict[str, Node], orphans: dict[str, dict[str, Any]],
+                 json: list[dict[str, Any]], stored: dict[str, dict[str, Any]], started: float,
+                 store_sig: dict[str, int], files: dict[str, tuple[int, int] | None]):
+        self.flow, self.engine, self.roots, self.lines, self.requests = flow, engine, roots, lines, requests
+        self.nodes, self.orphans, self.json, self.stored = nodes, orphans, json, stored
+        self.started, self.store_sig, self.files = started, store_sig, files
+
+
+def _stat_all(paths: Any) -> dict[str, tuple[int, int] | None]:
+    """path -> (size, mtime), or None if it's gone."""
+    out: dict[str, tuple[int, int] | None] = {}
+    for f in paths:
+        try:
+            st = os.stat(f)
+            out[f] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            out[f] = None
+    return out
+
+
 class App:
     """The web UI's state: the project, watched requests and jobs."""
 
@@ -72,10 +100,18 @@ class App:
         self.flow, self.store = flow, Store(flow.root)
         self.lock = threading.RLock()
         self.jobs: list[Job] = []
-        self.nodes: dict[str, Node] = {}
+        self.nodes: dict[str, Node] = {}                  # of the current plan (for node())
         self.orphans: dict[str, dict[str, Any]] = {}
-        # the last plan of stored + watched nodes, with its key and time (see state())
-        self.planned: tuple[Any, float, list[dict[str, Any]], dict[str, dict[str, list[Any]]], set[str]] | None = None
+        # background planning (see state()): the last plan, what the planner is asked for and is
+        # making, the store as read before the first plan, and stored meta.json cached by mtime
+        self.plan: Plan | None = None
+        self.planner: threading.Thread | None = None
+        self.wanted: str | None = None
+        self.making: dict[str, Any] | None = None
+        self.quick: list[dict[str, Any]] = []
+        self.metas: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.checked, self.check_took, self.plan_error = time.monotonic(), 0.0, ""
+        self.sync = False   # tests: state() waits for the planner
         self.watch_file = self.store.base / "web.json"
         try:
             self.requests: list[str] = json.loads(self.watch_file.read_text())["requests"]
@@ -204,72 +240,178 @@ class App:
         return {}
 
     # ---- state -----------------------------------------------------------------------------
+    #
+    # Planning every stored artifact can take long (thousands of them, globbing big source trees),
+    # so it never happens on a request, nor under the lock: a planner thread makes Plans in the
+    # background, and state() answers at once from the last one. Before the first, it answers
+    # from the store alone, with every artifact "checking". The planner re-plans when something
+    # changed: the requests (planned on the last plan's engine, so only new nodes cost anything),
+    # a job finished, the project was reloaded, the page asked (refresh), or the store or an input
+    # file changed (checked by stat every CHECK seconds while an idle page polls).
 
     def state(self, fresh: bool = False) -> dict[str, Any]:
-        """Nodes (stored + watched), their statuses (live for running jobs), requests and jobs.
-
-        Planning every stored artifact takes a while for thousands of them (about a second per
-        2500 small ones), and the page polls. So the last plan is reused unless the requests, the
-        job list or the project changed, it's older than REPLAN seconds while no job runs (so
-        builds from a terminal and edited inputs show up), or `fresh` asks for a new one (the
-        page's refresh button, and coming back to the page). While a job runs, its own engine
-        gives the statuses that change."""
+        """Nodes (stored + watched), their statuses (live for running jobs), requests and jobs."""
         with self.lock:
-            busy = any(j.status == "running" for j in self.jobs)
-            key = (id(self.flow), tuple(self.requests), tuple((j.n, j.status) for j in self.jobs))
-            p = self.planned
-            if fresh or not p or p[0] != key or (not busy and time.monotonic() - p[1] > REPLAN):
-                self.planned = p = (key, time.monotonic(), *self._plan_all())
-            _, _, requests, uses, stored = p
-            live = self._live()
-            nodes = [self._node(n, live.get(n.id), n.id in stored) for n in self.nodes.values()]
-            nodes += [{"id": i, "kind": m["kind"], "point": m["point"], "status": "orphan",
-                       "reason": "stored, but the current flow no longer produces it at its point",
-                       "deps": [d["id"] for d in m["deps"]], "rule": m["rule"], "stored": True}
-                      for i, m in self.orphans.items()]
-            for n in nodes:
-                n["uses"] = uses.get(n["id"], {})
+            self._schedule(fresh)
+            planner = self.planner
+        if self.sync and planner is not None:   # tests: wait for the plan
+            planner.join()
+        with self.lock:
+            p, live = self.plan, self._live()
+            if p is not None:
+                nodes = [d if d["id"] not in live else {**d, "status": live[d["id"]][0], "reason": live[d["id"]][1]}
+                         for d in p.json]
+            else:
+                nodes = list(self.quick)
             return {"project": {"root": str(self.flow.root), "name": self.flow.root.name,
                                 "store": str(self.store.base)},
-                    "nodes": nodes, "requests": requests,
+                    "nodes": nodes, "requests": p.requests if p else [],
                     "jobs": [j.json() for j in self.jobs][::-1],
-                    "busy": busy}
+                    "busy": any(j.status == "running" for j in self.jobs),
+                    "planning": self.planner is not None, "plan_error": self.plan_error}
 
-    def _plan_all(self) -> tuple[list[dict[str, Any]], dict[str, dict[str, list[Any]]], set[str]]:
-        """Plan the stored artifacts (dry) and the watched requests; sets nodes and orphans."""
-        eng, stored = Engine(self.flow, dry=True), self._stored()
-        by_kind: dict[Any, list] = {}
+    def _schedule(self, fresh: bool) -> None:
+        """Ask the planner for what the current state needs (lock held)."""
+        busy = any(j.status == "running" for j in self.jobs)
+        ended = max((j.ended or 0 for j in self.jobs), default=0)
+        p, m, lines = self.plan, self.making, tuple(self.requests)
+        full = m if m and m["what"] == "full" else None   # a full plan on its way counts as made
+        flow, started = (full["flow"], full["started"]) if full else (p.flow, p.started) if p else (None, -1.0)
+        if flow is not self.flow or ended > started or fresh and not full:
+            self._want("full")
+        elif p and p.lines != lines and not (m and m["lines"] == lines):
+            self._want("requests")
+        elif p and not m and not busy and time.monotonic() - self.checked > max(CHECK, 20 * self.check_took):
+            self.checked = time.monotonic()
+            self._want("check")
+
+    def _want(self, what: str) -> None:
+        rank = {"check": 0, "requests": 1, "full": 2}
+        if self.wanted is None or rank[what] > rank[self.wanted]:
+            self.wanted = what
+        if self.planner is None:
+            self.planner = threading.Thread(target=self._planner, name="xflow-web-planner", daemon=True)
+            self.planner.start()
+
+    def _planner(self) -> None:
+        while True:
+            with self.lock:
+                what, self.wanted = self.wanted, None
+                if what is None:
+                    self.planner = self.making = None
+                    return
+                flow, lines, p = self.flow, tuple(self.requests), self.plan
+                self.making = {"what": what, "flow": flow, "lines": lines, "started": time.time()}
+            try:
+                if what == "check":
+                    t0 = time.monotonic()
+                    changed = self._changed(p)
+                    self.check_took = time.monotonic() - t0
+                    if not changed:
+                        continue
+                    what = self.making["what"] = "full"
+                if what == "requests" and p is not None and p.flow is flow:
+                    new = self._finish_plan(flow, p.engine, p.roots, lines, p.stored, p.started, p.store_sig)
+                else:
+                    new = self._plan_full(flow, lines, self.making["started"])
+                with self.lock:
+                    if self.flow is flow:
+                        self.plan, self.plan_error = new, ""
+                        self.nodes, self.orphans = new.nodes, new.orphans
+                        self.checked = time.monotonic()
+            except Exception as e:
+                traceback.print_exc()
+                with self.lock:
+                    self.plan_error = f"planning failed: {type(e).__name__}: {e}"
+
+    def _plan_full(self, flow: Flow, lines: tuple[str, ...], started: float) -> Plan:
+        """Plan the stored artifacts (dry) and the watched requests."""
+        store_sig = self._store_sig()
+        stored = self._stored(store_sig)
+        if self.plan is None:   # until the first plan: the store as it is, "checking"
+            uses = self._uses(flow, {}, stored)
+            quick = [{"id": i, "kind": m["kind"], "point": m["point"], "status": "checking",
+                      "reason": "stored; checking whether it is up to date", "deps": [d["id"] for d in m["deps"]],
+                      "rule": m["rule"], "stored": True, "uses": uses.get(i, {})} for i, m in stored.items()]
+            with self.lock:
+                self.quick, self.orphans = quick, stored   # orphans: node() can show their details
+        eng, by_kind, roots = Engine(flow, dry=True), {}, []
         for meta in stored.values():
             try:
-                p = self.flow.schema().point(meta["point"])
-                self.flow.schema().flatten(p)
-                by_kind.setdefault(self.flow.kind(meta["kind"]), []).append(p)
+                p = flow.schema().point(meta["point"])
+                flow.schema().flatten(p)
+                by_kind.setdefault(flow.kind(meta["kind"]), []).append(p)
             except Exception:
                 pass   # its kind or keys no longer exist: shown as an orphan
         for kind, points in by_kind.items():
-            eng.run(kind, points)
-        requests = [self._plan_request(eng, line) for line in self.requests]
-        self.nodes = {n.id: n for n in eng.graph()}
-        self.orphans = {i: m for i, m in stored.items() if i not in self.nodes}
-        return requests, self._uses(), set(stored)
+            roots += [n for _, n, _ in eng.run(kind, points) if n is not None]
+        return self._finish_plan(flow, eng, roots, lines, stored, started, store_sig)
 
-    def _stored(self) -> dict[str, dict[str, Any]]:
-        out = {}
-        for latest in self.store.dir.glob("*/latest") if self.store.dir.exists() else []:
-            try:
-                fp = latest.read_text().strip()
-                out[latest.parent.name] = json.loads((latest.parent / fp / "meta.json").read_text())
-            except (OSError, ValueError):
-                pass
+    def _finish_plan(self, flow: Flow, eng: Engine, roots: list[Node], lines: tuple[str, ...],
+                     stored: dict[str, dict[str, Any]], started: float, store_sig: dict[str, int]) -> Plan:
+        """Plan the requests on `eng` (which has planned the stored artifacts) and make a Plan."""
+        requests = [self._plan_request(flow, eng, line) for line in lines]
+        want = list(roots) + [eng.nodes[i] for r in requests for i in r["nodes"] if i in eng.nodes]
+        nodes: dict[str, Node] = {}
+
+        def visit(n: Node) -> None:
+            if n.id not in nodes:
+                for d in n.deps:
+                    visit(d)
+                nodes[n.id] = n
+        for n in want:
+            visit(n)
+        orphans = {i: m for i, m in stored.items() if i not in nodes}
+        uses = self._uses(flow, nodes, orphans)
+        js = [self._node(n, None, n.id in stored) for n in nodes.values()]
+        js += [{"id": i, "kind": m["kind"], "point": m["point"], "status": "orphan",
+                "reason": "stored, but the current flow no longer produces it at its point",
+                "deps": [d["id"] for d in m["deps"]], "rule": m["rule"], "stored": True}
+               for i, m in orphans.items()]
+        for d in js:
+            d["uses"] = uses.get(d["id"], {})
+        paths = {str(x) for n in nodes.values() for x in n.paths}
+        return Plan(flow, eng, roots, lines, requests, nodes, orphans, js, stored, started, store_sig,
+                    _stat_all(paths | {os.path.dirname(x) for x in paths}))
+
+    def _changed(self, p: Plan) -> bool:
+        """Did the store or an input file (or a directory holding one) change since `p`?"""
+        return self._store_sig() != p.store_sig or _stat_all(p.files) != p.files
+
+    def _store_sig(self) -> dict[str, int]:
+        """Stored artifact id -> mtime of its `latest` file (rewritten by every build)."""
+        out: dict[str, int] = {}
+        with contextlib.suppress(OSError), os.scandir(self.store.dir) as it:
+            for e in it:
+                with contextlib.suppress(OSError):
+                    out[e.name] = os.stat(os.path.join(e.path, "latest")).st_mtime_ns
         return out
 
-    def _plan_request(self, eng: Engine, line: str) -> dict[str, Any]:
+    def _stored(self, sig: dict[str, int]) -> dict[str, dict[str, Any]]:
+        """Stored artifact id -> what the UI needs of its latest meta.json, read again only when
+        its `latest` changed (meta.json lists every input file's hash: it can be big)."""
+        out = {}
+        for i, mtime in sig.items():
+            c = self.metas.get(i)
+            if c is None or c[0] != mtime:
+                try:
+                    d = self.store.dir / i
+                    m = json.loads((d / (d / "latest").read_text().strip() / "meta.json").read_text())
+                    c = self.metas[i] = (mtime, {"kind": m["kind"], "point": m["point"], "rule": m["rule"],
+                                                 "reads": m.get("reads", {}),
+                                                 "deps": [{"id": x["id"], "kind": x["kind"]} for x in m.get("deps", [])]})
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+            out[i] = c[1]
+        return out
+
+    def _plan_request(self, flow: Flow, eng: Engine, line: str) -> dict[str, Any]:
         r: dict[str, Any] = {"line": line, "nodes": [], "outcomes": {}, "error": ""}
         try:
             a = self.parse(line)
-            points, _ = self.flow.expand(cli.parse_assignments(self.flow.schema(), a.assign))
+            points, _ = flow.expand(cli.parse_assignments(flow.schema(), a.assign))
             if a.cmd == "do":
-                eng.action(self.flow.action_named(a.action), points[0])
+                eng.action(flow.action_named(a.action), points[0])
                 r["nodes"] = [d.id for d in eng.action_deps]
                 return r
             for _, n, res in eng.run(a.kind, points):
@@ -284,14 +426,15 @@ class App:
             r["error"] = f"{type(e).__name__}: {e}"
         return r
 
-    def _uses(self) -> dict[str, dict[str, list[Any]]]:
+    @staticmethod
+    def _uses(flow: Flow, nodes: dict[str, Node], orphans: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[Any]]]:
         """id -> {key: values} an artifact depends on, through its deps too: the config it read,
         the variant of each group whose fields it read, and the variant its rule's `when`
-        selected (a read that ids don't track)."""
+        selected (a read that ids don't track). Stored-only artifacts: their recorded reads."""
         direct: dict[str, dict[str, list[Any]]] = {}
         deps: dict[str, list[str]] = {}
-        schema = self.flow.schema()
-        for n in self.nodes.values():
+        schema = flow.schema()
+        for n in nodes.values():
             u = {k: [v] for k, v in n.reads.items()}
             groups = {k.split(".")[0] for k in n.reads if "." in k and k.split(".")[0] in schema.groups}
             groups |= {schema.root_key[w._xf_root] for w in n.rule.when
@@ -301,7 +444,7 @@ class App:
                 if sel:
                     u.setdefault(g, [sel])
             direct[n.id], deps[n.id] = u, [d.id for d in n.deps]
-        for i, m in self.orphans.items():
+        for i, m in orphans.items():
             direct[i] = {k: [v] for k, v in m.get("reads", {}).items()}
             deps[i] = [d["id"] for d in m.get("deps", [])]
         done: dict[str, dict[str, list[Any]]] = {}
@@ -318,7 +461,8 @@ class App:
         return {i: total(i) for i in direct}
 
     def _live(self) -> dict[str, tuple[str, str]]:
-        """id -> (status, reason) from jobs: running work, and failures of finished jobs."""
+        """id -> (status, reason) from jobs: running work, what they built (until the next plan),
+        and failures of finished jobs."""
         out: dict[str, tuple[str, str]] = {}
         for job in list(self.jobs):
             for n in list(job.engine.nodes.values()) if job.engine else []:
@@ -329,8 +473,9 @@ class App:
                     out[n.id] = ("running" if running else "queued", "")
                 elif isinstance(r, Outcome) and r.status in ("failed", "blocked"):
                     out[n.id] = (r.status, r.reason)
-                elif job.status == "running" and isinstance(r, Artifact) and n.action == "build":
-                    out[n.id] = ("built", "")
+                elif isinstance(r, Artifact) and n.action == "build" and (
+                        job.status == "running" or self.plan is None or (job.ended or 0) > self.plan.started):
+                    out[n.id] = ("built", "")   # until a plan made after the job sees it
         return out
 
     def _node(self, n: Node, live: tuple[str, str] | None, stored: bool) -> dict[str, Any]:
@@ -446,7 +591,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _api(self, fn: Callable[[], Any]) -> None:
+    def _api(self, fn: Callable[[], Any], etag: bool = False) -> None:
+        """Answer with fn()'s JSON, gzipped if the browser takes it. With `etag` (the state, polled
+        and megabytes for big projects), an unchanged answer is an empty 304."""
         try:
             code, data = 200, fn()
         except (FlowError, NotApplicable, Infeasible, KeyError, ValueError) as e:
@@ -454,7 +601,24 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             traceback.print_exc()
             code, data = 500, {"error": f"{type(e).__name__}: {e}"}
-        self._send(code, json.dumps(data, default=str).encode(), "application/json")
+        body = json.dumps(data, default=str).encode()
+        tag = f'"{hashlib.sha1(body).hexdigest()[:20]}"' if etag and code == 200 else None
+        if tag and self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "no-cache")
+            return self.end_headers()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        if len(body) > 256 and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body = gzip.compress(body, 3)
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache" if tag else "no-store")   # no-cache: revalidate
+        if tag:
+            self.send_header("ETag", tag)
+        self.end_headers()
+        self.wfile.write(body)
 
     def _file(self, path: str) -> None:
         """A project file in a browser tab: text as plain text, other types as the browser
@@ -509,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/file":
             return self._file(q.get("path", ""))
         if u.path in routes:
-            return self._api(routes[u.path])
+            return self._api(routes[u.path], etag=u.path == "/api/state")
         if u.path.startswith("/api/"):
             return self._send(404, b'{"error": "no such endpoint"}', "application/json")
         rel = u.path.lstrip("/") or "index.html"
