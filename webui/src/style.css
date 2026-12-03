@@ -137,6 +137,10 @@ ul.links { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-dire
 .node:hover .body { stroke: var(--edge); }
 .node.sel .body { stroke: var(--accent); stroke-width: 2; stroke-dasharray: none; }
 .node.faded { opacity: .22; }
+/* lit up from elsewhere (a job's result under the pointer, say): a halo, the body outlined */
+.node .halo { fill: color-mix(in srgb, var(--accent) 18%, transparent); stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1.5; }
+.node.hl .body { stroke: var(--accent); stroke-width: 2; stroke-dasharray: none; }
+.node.hl.faded { opacity: .6; }
 /* stepped, not smooth: an SVG opacity animation repaints the whole graph every frame (60 a second
    while a job runs); two steps per cycle repaint twice */
 .node.running .stripe, .node.running .dot { animation: pulse 1.2s steps(1, jump-end) infinite; }
@@ -152,6 +156,7 @@ ul.links { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-dire
 .lod-node.open { fill: color-mix(in srgb, var(--faint) 35%, transparent); stroke: var(--edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .lod-node.sel { stroke: var(--accent); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 .lod-node.faded { opacity: .22; }
+.lod-node.hl { stroke: var(--accent); stroke-width: 3; vector-effect: non-scaling-stroke; opacity: 1; }
 .lod-edge { fill: none; stroke: var(--edge); stroke-width: 1; vector-effect: non-scaling-stroke; opacity: .55; }
 .lod-edge.hot { stroke: var(--accent); stroke-width: 1.5; opacity: 1; }
 .lod-edge.faded { opacity: .12; }
@@ -175,6 +180,7 @@ ul.links { list-style: none; margin: 2px 0; padding: 0; display: flex; flex-dire
 .chips .link.more { font-size: 12px; padding: 2px 4px; }
 .popover { background: var(--raised); border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; box-shadow: 0 6px 22px color-mix(in srgb, #000 18%, transparent); max-height: 60%; overflow: auto; }
 a.path { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+span.path { overflow-wrap: anywhere; }
 a.path:hover { text-decoration: underline; }
 .popover .sub { margin-top: 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .pop-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; color: var(--muted); }
@@ -227,6 +233,7 @@ details.fields summary { font-weight: 500; font-size: 12.5px; color: var(--muted
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(56px + env(safe-area-inset-top, 0px)); z-index: 30; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; max-width: min(560px, calc(100% - 32px)); overflow-wrap: anywhere; box-shadow: 0 6px 20px color-mix(in srgb, #000 25%, transparent); }
 .toast.t-bad { background: var(--bad); color: #fff; }
+.toast.t-warn { background: var(--warn); color: #111; }
 
 /* phone: one pane at a time, tab bar at the bottom */
 .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); background: var(--panel); padding-bottom: env(safe-area-inset-bottom, 0px); }
@@ -253,3 +260,22 @@ details.fields summary { font-weight: 500; font-size: 12.5px; color: var(--muted
   .sheet-body, .sheet-head, .sheet-foot { padding-left: var(--gutter-l); padding-right: var(--gutter-r); }
   .inputs { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* job results */
+.result .hint { margin: 2px 0 6px; }
+.results { list-style: none; margin: 0 0 6px; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.res { padding: 6px 9px; border-top: 1px solid var(--line); cursor: pointer; }
+.res:first-child { border-top: 0; }
+.res:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.res.sel { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.res.none { cursor: default; }
+.res-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.res .pv { font-family: var(--mono); font-size: 12px; display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; overflow-wrap: anywhere; }
+.res .pv .k { color: var(--muted); }
+.res-why { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.res-why.bad { color: var(--bad); }
+.res-fields { margin: 4px 0 0; font-size: 12px; }
+.res-out { margin-top: 3px; font-size: 11.5px; color: var(--muted); }
+details.raw { margin: 4px 0; }
+details.raw summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.chip.hl { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent); }

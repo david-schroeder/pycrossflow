@@ -28,6 +28,25 @@ export interface Request {
   error: string
 }
 
+/** One requested point of a `get` or `show` job. */
+export interface ResultRow {
+  point: Record<string, unknown>
+  id: string | null          // its node, if it has one at this point
+  kind: string
+  status: string             // built, fresh, reused, failed, blocked, infeasible, n/a; show: fresh, stale, missing
+  reason: string
+  action?: string | null     // show: use, reuse or build
+  fp?: string | null
+  reads?: Record<string, unknown>
+  out?: string               // its store entry
+  fields?: Record<string, unknown>
+  paths?: string[]           // which field values are paths
+}
+
+export type JobResult =
+  | { type: 'get' | 'show'; kind: string; swept: string[]; rows: ResultRow[] }
+  | { type: 'do'; action: string; point: Record<string, unknown>; work: string; deps: { id: string; kind: string; status: string }[] }
+
 export interface Job {
   n: number
   line: string
@@ -38,6 +57,13 @@ export interface Job {
   error: string
   counts: Record<string, number>
   log: boolean
+  result?: JobResult | null
+}
+
+/** The nodes (and their values) a job's result is about. */
+export function resultIds(r: JobResult | null | undefined): string[] {
+  if (!r) return []
+  return r.type === 'do' ? r.deps.map((d) => d.id) : r.rows.flatMap((x) => (x.id ? [x.id] : []))
 }
 
 export interface State {
