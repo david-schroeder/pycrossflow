@@ -62,9 +62,9 @@ export function App() {
   useEffect(() => {
     if (DEMO) return
     // no polling while the tab is hidden; coming back refreshes (above)
-    const t = setInterval(() => { if (!document.hidden) refresh() }, state?.busy ? 1200 : 10000)
+    const t = setInterval(() => { if (!document.hidden) refresh() }, state?.busy ? 1200 : state?.planning ? 2000 : 10000)
     return () => clearInterval(t)
-  }, [state?.busy])
+  }, [state?.busy, state?.planning])
 
   useEffect(() => {
     const root = document.documentElement
@@ -238,6 +238,12 @@ export function App() {
           <strong>pycrossflow</strong>
           <span class="proj" title={state?.project.root}>{state?.project.name ?? '…'}</span>
           {DEMO && <span class="badge">demo snapshot</span>}
+          {state?.planning && (
+            <span class="badge" title="Planning the stored artifacts and requests in the background. The page and commands work meanwhile.">
+              {nodes.some((n) => n.status === 'checking') ? 'checking statuses…' : 'updating…'}
+            </span>
+          )}
+          {state?.plan_error && <span class="badge t-bad" title={state.plan_error}>planning failed</span>}
         </div>
         <div class="pills" aria-label="Status counts">
           {STATUS_ORDER.filter((s) => counts.has(s)).map((s) => {

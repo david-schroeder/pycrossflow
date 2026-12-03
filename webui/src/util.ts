@@ -5,7 +5,7 @@ export type Tone = 'ok' | 'warn' | 'bad' | 'run' | 'none' | 'mute'
 // One entry per status: its colour family and what it means, in the CLI's words.
 export const STATUS: Record<Status, { tone: Tone; open: boolean; hint: string }> = {
   fresh: { tone: 'ok', open: false, hint: 'stored and up to date' },
-  built: { tone: 'ok', open: false, hint: 'built by a running job' },
+  built: { tone: 'ok', open: false, hint: 'built by a job from this page' },
   stale: { tone: 'warn', open: false, hint: 'inputs or code changed since it was built' },
   missing: { tone: 'none', open: true, hint: 'not built yet' },
   queued: { tone: 'run', open: true, hint: 'waiting for its dependencies or resources' },
@@ -15,10 +15,11 @@ export const STATUS: Record<Status, { tone: Tone; open: boolean; hint: string }>
   infeasible: { tone: 'mute', open: false, hint: 'cannot be made at this point (cached)' },
   pending: { tone: 'none', open: true, hint: 'needs a dynamic dependency built first' },
   orphan: { tone: 'mute', open: true, hint: 'stored, but the flow no longer produces it' },
+  checking: { tone: 'none', open: false, hint: 'stored; checking whether it is up to date' },
 }
 
 export const STATUS_ORDER: Status[] = [
-  'running', 'queued', 'failed', 'blocked', 'stale', 'missing', 'pending', 'fresh', 'built', 'infeasible', 'orphan',
+  'running', 'queued', 'failed', 'blocked', 'stale', 'missing', 'pending', 'fresh', 'built', 'checking', 'infeasible', 'orphan',
 ]
 
 export function fmtValue(v: unknown): string {

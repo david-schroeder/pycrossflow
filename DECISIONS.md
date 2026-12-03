@@ -396,7 +396,7 @@ earlier number is given.
     rather than by visiting every pair. The results are the same as before (checked against the
     old version), at about 15 ms instead of 300 ms for 1000 nodes.
     - Labels are cached per kind by node ids, since an id fixes the point and config.
-101. **The server reuses its plan rather than re-planning on every poll.** Planning 2800 stored
+101. **(Replaced by 106.) The server reuses its plan rather than re-planning on every poll.** Planning 2800 stored
     artifacts takes 1.2 s, as long as the poll interval while a job runs. Rules for reuse:
     - while a job runs, the plan made when it started is reused, and the job's engine gives
       the statuses that change;
@@ -433,6 +433,41 @@ earlier number is given.
     - a rule that calls `sys.exit()` hung its request (its `SystemExit` was lost in a future's
       callback), leaving the job, and so the pulse and the fast polling, running forever. It now
       fails the node like any other error, in the CLI too.
+105. **An invocation globs and hashes each source tree once.** A project with 11,800 stored
+    entries took 100 s per plan. Its rules globbed the same trees for every node: about
+    100,000 globs and 1.5 million `isfile` calls per plan. A synthetic copy (10,830 nodes,
+    globs of about 1,500 files) planned in what would be 34 minutes.
+    - The engine caches each glob, and each union of globs, already sorted. Sorting uses a key
+      equal to pathlib's order, without its slow comparisons.
+    - Each distinct file set's hashes and canonical JSON are computed once. Its JSON is spliced
+      into the fp's bytes, so fps are unchanged (checked against the previous engine; a test
+      checks the fp still equals `H(...)`). File sets are keyed by the node's globs, which
+      determine its files within an invocation.
+    - The synthetic plan now takes 9 s; with the server's other costs, about 20 s.
+    - SPEC 5.2 already allowed caching file hashes per invocation. Globs are cached the same
+      way: an invocation sees its sources as they were when it first read them.
+106. **The server never plans on a request.** This replaces 101.
+    - **Why:** state() planned under the lock that commands take too, so with a 100 s plan,
+      the Run button waited 100 s. The page stayed empty until the first plan, and an idle page
+      re-planned every 30 s, which with plans that long meant planning without pause.
+    - **Background planner:** a thread makes plans outside the lock, and state() answers at
+      once from the last one.
+    - **Before the first plan:** the store alone is shown, every artifact `checking`.
+    - **When it re-plans:**
+      - requests are planned on the last plan's engine, which has memoized every node, so
+        adding one costs only its new nodes;
+      - after a job finishes, its built nodes show as built until the next plan has them;
+      - otherwise only when something changed: store entries (each `latest` file's mtime), the
+        last plan's input files, or the directories holding them. Checking that by `stat` takes
+        a fraction of a second for 10,000 entries, done at most every 10 s (or 20 times the
+        last check's time) while a page polls.
+    - **Store reads:** stored `meta.json` files are cached by their `latest` mtime, slimmed to
+      what the UI needs. They list every input file's hash and can run to 100 KB each.
+    - **Responses:** the state is gzipped (3.1 MB to 0.38 MB for 10,830 nodes) and carries an
+      ETag, so an unchanged poll is an empty 304.
+    - **Result:** on the synthetic project, the first answer is instant, the store shows after
+      4 s and the statuses after 12–20 s. A command answers in 10 ms, even mid-plan. An idle
+      server uses under 1% of a core.
 
 ## Proposed
 

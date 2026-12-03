@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import ast
 import copy
-import glob
 import inspect
 import json
 import marshal
-import os
 import textwrap
 import typing
 from pathlib import Path
@@ -126,6 +124,12 @@ class Artifact:
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in fields(self).items())})"
+
+
+def path_order(p: Path) -> list[str]:
+    """Sort key giving the order of `sorted(paths)` for absolute POSIX paths, without pathlib's
+    slow comparisons (thousands of files per rule add up over a sweep)."""
+    return str(p).split("/")
 
 
 def fields(a: Artifact) -> dict[str, Any]:
@@ -249,16 +253,18 @@ class Ctx(TrackedView):
         """Declare source files by glob (relative to the project root); returns sorted absolute
         paths. Patterns that match nothing print a warning unless `optional`."""
         self._guard("c.files()")
-        root, found = self._engine.root, set()
-        for g in globs:
-            hits = {Path(os.path.normpath(p)) for p in glob.glob(str(root / g), recursive=True)
-                    if os.path.isfile(p)}
-            if not hits and not optional:
+        root = self._engine.root
+        for g in globs:   # globs are cached for the invocation, and come sorted
+            if not optional and not self._engine.glob(str(root / g)):
                 warn(f"c.files(): pattern {g!r} matches nothing")
-            found |= hits
+        out = list(self._engine.glob(*(str(root / g) for g in globs)))
         self.globs += globs
-        self.paths += sorted(found - set(self.paths))
-        return sorted(found)
+        if self.paths:
+            have = set(self.paths)
+            self.paths += [p for p in out if p not in have]
+        else:
+            self.paths = list(out)
+        return out
 
     def skip(self, reason: str) -> typing.NoReturn:
         """Raise `NotApplicable(reason)`."""

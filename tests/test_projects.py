@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 
 import pycrossflow
-from pycrossflow import Artifact, CommandFailed, Flow, FlowError, Params, sh
+from pycrossflow import Artifact, Axis, CommandFailed, Flow, FlowError, Params, sh
+from pycrossflow.config import H
+from pycrossflow.engine import Engine
 from conftest import make_project
 
 
@@ -50,6 +52,44 @@ def test_files_optional_and_normalized(tmp_path, capsys):
     assert n.paths == [tmp_path / "shared/a.c"]           # no "proj/../" in the path
     assert "matches nothing" not in capsys.readouterr().err
     assert list(n.file_hashes) == ["../shared/a.c"]
+
+
+def test_files_are_globbed_once_per_invocation_in_path_order(tmp_path):
+    flow = Flow()
+    flow.root = tmp_path
+    for f in ("src/a/b.c", "src/a.b.c", "src/a-z.c", "src/a/x/y.c", "lib/z.c"):   # "a/b" < "a.b" as paths
+        write(tmp_path / f, f)
+
+    @flow.config
+    class P(Params):
+        n: int = Axis(0, [0, 1, 2])
+
+    class F(Artifact):
+        files: list[Path]
+
+    @flow.rule(F)
+    def f(c):
+        n = c[P].n
+        got = c.files("src/**/*.c") if n < 2 else c.files("lib/*.c", "src/**/*.c")
+        return lambda out: F(files=got)
+
+    import glob as g
+    calls = []
+    real = g.glob
+    g.glob = lambda *a, **k: (calls.append(a[0]), real(*a, **k))[1]
+    try:
+        eng = Engine(flow, dry=True)
+        rows = eng.run(F, flow.expand({"p.n": "*"})[0])
+    finally:
+        g.glob = real
+    n0, n1, n2 = (n for _, n, _ in rows)
+    expected = sorted(Path(p) for p in real(str(tmp_path / "src/**/*.c"), recursive=True))
+    assert n0.paths == n1.paths == expected and expected[0].name == "b.c"
+    assert n2.paths == sorted(expected + [tmp_path / "lib/z.c"])
+    assert len(calls) == 2                                 # src/** once for all three, lib/* once
+    for n in (n0, n2):                                     # fps as defined in SPEC 5.2
+        assert n.fp == H(n.id, n.rule.code, n.file_hashes, {d.id: d.chosen_fp for d in n.deps})
+    assert n0.file_hashes is n1.file_hashes                # one file set, hashed once
 
 
 def test_command_failed_carries_returncode_and_output():
