@@ -370,3 +370,24 @@ def test_running_nodes_blink_in_steps():
     css = next((Path(pycrossflow.__file__).parent / "webui/assets").glob("*.css")).read_text()
     pulse = re.search(r"\.node\.running[^{]*\{[^}]*animation:([^;}]*)", css).group(1)
     assert "step" in pulse and "ease" not in pulse, pulse
+
+
+def test_jobs_carry_structured_results(app):
+    job = wait(app, app.command("get elf sw.bench=coremark,dhrystone")["job"])
+    res = job.json()["result"]
+    assert res["type"] == "get" and res["kind"] == "elf" and res["swept"] == ["sw.bench"]
+    rows = {r["point"]["sw.bench"]: r for r in res["rows"]}
+    elf_ids = {n["id"] for n in by_kind(app.state(), "elf")}
+    assert rows["coremark"]["status"] == "built" and rows["coremark"]["id"] in elf_ids
+    assert str(rows["coremark"]["fields"]["elf"]).endswith("prog.elf")
+    assert rows["coremark"]["paths"] == [str(rows["coremark"]["fields"]["elf"])] and rows["coremark"]["out"]
+
+    job = wait(app, app.command("show cycles sw.bench=median")["job"])
+    (row,) = job.json()["result"]["rows"]
+    assert job.status == "done" and "point:" in job.output       # the CLI's text too
+    assert row["status"] == "missing" and row["action"] == "build" and row["fp"] and row["id"]
+
+    job = wait(app, app.command("do hello sw.bench=coremark")["job"])
+    res = job.json()["result"]
+    assert res["type"] == "do" and [d["kind"] for d in res["deps"]] == ["elf"] and res["work"]
+    json.dumps([j.json() for j in app.jobs], default=str)       # all of it goes out as JSON
