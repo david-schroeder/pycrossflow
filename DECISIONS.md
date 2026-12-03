@@ -518,6 +518,22 @@ earlier number is given.
     - Phones have no shift key: right-click (long-press on Android) also hides. iOS Safari
       doesn't fire that, so there the filter is show-only.
     - Hidden chips are struck through with a dashed border, and count in the Filter button.
+108. **Job results are data, linked to the rest of the page.**
+    - **Why:** the jobs pane showed the CLI's text table, which the page couldn't connect to
+      anything.
+    - **Server:** a finished job carries rows, from the same (point, node, result) triples
+      the CLI formats. The CLI's text stays, folded under "Text output". Field lists are cut to
+      8 entries, since a file list can hold thousands.
+    - **Hover:** hovering a row (or a job) lights its node(s) up in the graph with a halo, and
+      its point's values among the filter chips.
+    - **Click:** clicking a row selects the node and centers the graph on it. The glide lasts
+      320 ms, none with reduced motion, and there's no move if the node is already in view.
+    - **On finish:** a finishing `get` or `show` does the same for all its rows, with a 2.5 s
+      highlight. A notice says when the filters hide some of them.
+    - **Show:** `show` now runs as a job like `get`. It plans, which can take a while, and
+      captured stdout no longer shares the state lock.
+    - **Phones:** the popover of a selected node goes below it (or above), not over it, since
+      centering puts the node where a side popover would cover it.
 
 ## Proposed
 

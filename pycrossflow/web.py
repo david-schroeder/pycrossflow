@@ -52,9 +52,11 @@ class Job:
         self.engine: Engine | None = None
         self.output, self.error = "", ""
         self.action_log: Path | None = None
+        self.result: dict[str, Any] | None = None   # structured, for the jobs pane (see _result)
 
-    def finish(self, status: str, output: str = "", error: str = "") -> None:
-        """Mark the job done (or failed) with its text output."""
+    def finish(self, status: str, output: str = "", error: str = "", result: dict[str, Any] | None = None) -> None:
+        """Mark the job done (or failed) with its text output and structured result."""
+        self.result = result
         self.status, self.output, self.error, self.ended = status, output, error, time.time()
 
     def json(self) -> dict[str, Any]:
@@ -65,7 +67,7 @@ class Job:
                 counts[n.final()] = counts.get(n.final(), 0) + 1
         return {"n": self.n, "line": self.line, "status": self.status, "started": self.started,
                 "ended": self.ended, "output": self.output, "error": self.error, "counts": counts,
-                "log": self.action_log is not None}
+                "log": self.action_log is not None, "result": self.result}
 
 
 class Plan:
@@ -112,6 +114,7 @@ class App:
         self.metas: dict[str, tuple[int, dict[str, Any]]] = {}
         self.checked, self.check_took, self.plan_error = time.monotonic(), 0.0, ""
         self.sync = False   # tests: state() waits for the planner
+        self.output_lock = threading.Lock()   # redirect_stdout is process-wide: one capture at a time
         self.watch_file = self.store.base / "web.json"
         try:
             self.requests: list[str] = json.loads(self.watch_file.read_text())["requests"]
@@ -138,7 +141,11 @@ class App:
         a = self.parse(line)
         if a.cmd == "web":
             raise FlowError("the web UI is already running")
-        if a.cmd in ("ls", "show", "gc"):
+        if a.cmd == "show":   # plans, which can take a while: a job of its own
+            job = self._new_job(line)
+            threading.Thread(target=self._run_show, args=(job, a), daemon=True).start()
+            return {"job": job.n}
+        if a.cmd in ("ls", "gc"):
             return self._text_command(line, a)
         target = self.flow.kind(a.kind) if a.cmd == "get" else self.flow.action_named(a.action)
         points, swept = self.flow.expand(cli.parse_assignments(self.flow.schema(), a.assign))
@@ -162,8 +169,8 @@ class App:
     def _text_command(self, line: str, a: Any) -> dict[str, Any]:
         job, out = self._new_job(line), io.StringIO()
         try:
-            with self.lock, contextlib.redirect_stdout(out):
-                {"ls": cli.cmd_ls, "show": cli.cmd_show, "gc": cli.cmd_gc}[a.cmd](self.flow, a)
+            with self.output_lock, contextlib.redirect_stdout(out):
+                {"ls": cli.cmd_ls, "gc": cli.cmd_gc}[a.cmd](self.flow, a)
             job.finish("done", out.getvalue())
         except Exception as e:
             job.finish("failed", out.getvalue(), f"{type(e).__name__}: {e}")
@@ -183,8 +190,21 @@ class App:
                 for p, n, r in rows])
             bad = [n for n in eng.graph() if n.final() in ("failed", "blocked")] + [
                 r for _, n, r in rows if n is None and r.status in ("failed", "blocked")]
-            job.finish("failed" if bad else "done", table)
+            job.finish("failed" if bad else "done", table, result=_result("get", kind, swept, rows))
         except BaseException as e:   # SystemExit too: a job left "running" would keep the page busy
+            job.finish("failed", error=f"{type(e).__name__}: {e}")
+
+    def _run_show(self, job: Job, a: Any) -> None:
+        """`show`: what `xflow show` prints, and the same as rows (planned, nothing built)."""
+        try:
+            kind = self.flow.kind(a.kind)
+            points, swept = self.flow.expand(cli.parse_assignments(self.flow.schema(), a.assign))
+            rows = Engine(self.flow, dry=True).run(kind, points)
+            out = io.StringIO()
+            with self.output_lock, contextlib.redirect_stdout(out):
+                cli.cmd_show(self.flow, a)
+            job.finish("done", out.getvalue(), result=_result("show", kind, swept, rows))
+        except BaseException as e:   # as in _run_get
             job.finish("failed", error=f"{type(e).__name__}: {e}")
 
     def _run_do(self, job: Job, a: Any, action: Any, points: list, swept: list[str]) -> None:
@@ -199,7 +219,9 @@ class App:
                 run(work)
             finally:
                 _log.reset(token)
-            job.finish("done", f"action {action.name} finished in {work}")
+            job.finish("done", f"action {action.name} finished in {work}", result={
+                "type": "do", "action": action.name, "point": points[0].recipe(), "work": str(work),
+                "deps": [{"id": d.id, "kind": d.kind._xf_kind, "status": d.final()} for d in eng.action_deps]})
         except (NotApplicable, Infeasible, Blocked) as e:
             job.finish("failed", error=f"{e}; action {action.name} did not run")
         except BaseException as e:   # as in _run_get
@@ -701,6 +723,37 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in routes:
             return self._api(routes[self.path])
         self._send(404, b'{"error": "no such endpoint"}', "application/json")
+
+
+def _result(cmd: str, kind: Any, swept: list[str], rows: list) -> dict[str, Any]:
+    """A `get` or `show` as rows for the jobs pane: per point its node, status, reason, output
+    and fields (long lists shortened), so the page can show results and find them in the graph."""
+    out = []
+    for p, n, r in rows:
+        row: dict[str, Any] = {"point": p.recipe(), "id": n.id if n else None, "kind": kind._xf_kind}
+        if n is None or isinstance(r, Outcome) and r.status != "pending":
+            row.update(status=r.status, reason=r.reason)
+        elif cmd == "show":
+            row.update(status=n.status or "missing", action=n.action, fp=n.fp, reads=n.reads,
+                       reason="would be built" if n.action == "build" else "")
+        else:
+            row.update(status=n.final(), reason="")
+        if isinstance(r, Artifact):
+            brief = {k: _brief(v) for k, v in fields(r).items()}
+            row.update(out=str(r.out), fields=brief, paths=sorted(set(_paths(brief))))
+        out.append(row)
+    return {"type": cmd, "kind": kind._xf_kind, "swept": swept, "rows": out}
+
+
+def _brief(v: Any, n: int = 8) -> Any:
+    """A field value for a results table: lists and dicts cut to `n` entries (a file list can
+    hold thousands)."""
+    if isinstance(v, (list, tuple)):
+        return [_brief(x) for x in v[:n]] + ([f"… {len(v) - n} more"] if len(v) > n else [])
+    if isinstance(v, dict):
+        items = list(v.items())
+        return {**{k: _brief(x) for k, x in items[:n]}, **({"…": f"{len(items) - n} more"} if len(items) > n else {})}
+    return v
 
 
 def _paths(v: Any) -> list[str]:

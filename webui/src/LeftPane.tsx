@@ -15,6 +15,7 @@ interface Props {
   onCommand: (line: string) => void
   onUnwatch: (line: string) => void
   onLog: (id: string) => void
+  hlValues?: Record<string, string>
   onCompose: (prefill?: { kind?: string; action?: string; point?: Record<string, unknown> }) => void
   searchRef: preact.RefObject<HTMLInputElement | null>
 }
@@ -25,7 +26,7 @@ export function LeftPane(p: Props) {
   return (
     <div class="pane-body">
       <section class="block">
-        <FilterPanel nodes={p.state.nodes} filters={f} setFilters={p.setFilters} searchRef={p.searchRef} />
+        <FilterPanel nodes={p.state.nodes} filters={f} setFilters={p.setFilters} searchRef={p.searchRef} hlValues={p.hlValues} />
       </section>
 
       <details class="block" open>

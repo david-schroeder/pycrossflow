@@ -241,8 +241,12 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
     (right-click or long-press works too); click it again to show it.
   - The **Filter** button above the graph shows how many filters are on. On a phone it opens
     the same controls as a sheet.
-- **Output** (right) lists the jobs (builds, actions, commands) with their output, and follows
-  the log of a running build.
+- **Output** (right) lists the jobs (builds, actions and commands) with their results:
+  - a row per requested point, with its status, fields and store entry;
+  - hovering a row lights up its node in the graph and its values among the filters;
+  - clicking a row selects the node and centers the graph on it;
+  - a finished `get` brings its results into view by itself.
+  The log of a running build can be followed live.
 - **New request** and the **command line** under the graph take the same commands as `xflow`:
   `get ... [--dry]`, `do ...`, `show`, `ls`, `gc`.
 
