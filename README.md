@@ -234,6 +234,8 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
   - **Variants and params** filters by the config artifacts depend on, through their deps and
     defaults included: `cpu=picorv32` keeps everything built for picorv32, plus what doesn't
     depend on the CPU at all (tick "also hide..." to drop those too).
+  - Shift-click a chip, or a status pill in the header, to hide what it matches instead
+    (right-click or long-press works too); click it again to show it.
   - The **Filter** button above the graph shows how many filters are on. On a phone it opens
     the same controls as a sheet.
 - **Output** (right) lists the jobs (builds, actions, commands) with their output, and follows

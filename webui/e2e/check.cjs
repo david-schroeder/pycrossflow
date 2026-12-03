@@ -142,6 +142,28 @@ async function desktop(browser, url, scheme) {
   await page.getByLabel("also hide artifacts that don't use these keys").uncheck().catch(() => {})
   check(await page.locator('g.node').count() === all, 'clearing filters restores the graph')
 
+  // shift-click hides what a chip or pill matches; a plain click on a hidden one shows it again
+  const kindChip = page.locator('[aria-label="Kind filter"] .chip', { hasText: /^elf/ })
+  await kindChip.click({ modifiers: ['Shift'] })
+  const noElf = await page.locator('g.node').count()
+  check(noElf < all && await page.locator('g.node', { hasText: /^elf/ }).count() === 0 &&
+    await kindChip.evaluate((b) => b.classList.contains('not')), `shift-click on a kind hides it (${all} → ${noElf})`)
+  const stalePill = page.locator('.pill', { hasText: 'stale' })
+  await stalePill.click({ modifiers: ['Shift'] })
+  check(await page.locator('g.node.t-warn').count() === 0 && await page.locator('g.node').count() < noElf,
+    'shift-click on a status pill hides that status too')
+  check((await page.locator('.toolbar .filter-btn').innerText()).includes('2'), 'the Filter button counts hidden chips')
+  const picoChip = pf.locator('.prow', { has: page.locator('code.pkey', { hasText: /^cpu$/ }) }).getByRole('button', { name: /picorv32/ })
+  await picoChip.click({ modifiers: ['Shift'] })
+  const shownIds = await page.locator('g.node').evaluateAll((gs) => gs.map((g) => g.getAttribute('data-id')))
+  check(shownIds.length > 0 && shownIds.every((id) => !(uses.get(id).cpu ?? []).includes('picorv32')),
+    `shift-click on a variant hides what uses it (${shownIds.length} left)`)
+  await kindChip.click()
+  await stalePill.click()
+  await picoChip.click()
+  check(await page.locator('g.node').count() === all && await page.locator('.chip.not, .pill.not').count() === 0,
+    'a plain click on a hidden chip shows it again')
+
   // command line: a build job, and an error with a suggestion
   await page.fill('#cmd', 'get cylces')
   await page.keyboard.press('Enter')

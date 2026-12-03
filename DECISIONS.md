@@ -468,6 +468,16 @@ earlier number is given.
     - **Result:** on the synthetic project, the first answer is instant, the store shows after
       4 s and the statuses after 12–20 s. A command answers in 10 ms, even mid-plan. An idle
       server uses under 1% of a core.
+107. **Shift-click hides.** Each filter chip, and each status pill in the header, has three
+    states.
+    - A click shows only what it matches, as before; a shift-click hides it.
+    - A plain click on a hidden chip shows it again rather than switching it to "only", so
+      undoing is one click.
+    - Hiding a variant or param value hides every artifact that uses it, so an aggregate that
+      used it alongside others goes too, the mirror of what a click shows.
+    - Phones have no shift key: right-click (long-press on Android) also hides. iOS Safari
+      doesn't fire that, so there the filter is show-only.
+    - Hidden chips are struck through with a dashed border, and count in the Filter button.
 
 ## Proposed
 
