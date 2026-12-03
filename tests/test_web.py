@@ -1,4 +1,5 @@
 """The optional web UI's backend (pycrossflow.web): state, commands, jobs, logs, HTTP."""
+import gzip
 import json
 import re
 import shutil
@@ -22,6 +23,18 @@ EXTRA = '''
 import sys
 import threading
 GATE = threading.Event()
+PLAN_GATE = threading.Event()
+PLAN_GATE.set()
+
+
+class Gated(Artifact):
+    n: int
+
+
+@flow.rule(Gated)
+def gated(c):
+    PLAN_GATE.wait(10)          # planning it can be held up
+    return lambda out: Gated(n=1)
 
 
 class Slow(Artifact):
@@ -64,7 +77,9 @@ def app(tmp_path, monkeypatch):
     shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
     (d / "crossflow.py").write_text((d / "crossflow.py").read_text() + EXTRA)
     monkeypatch.chdir(d)
-    return App(pycrossflow.load())
+    a = App(pycrossflow.load())
+    a.sync = True    # state() waits for the planner; test_the_page_never_waits_for_a_plan doesn't
+    return a
 
 
 def wait(app, n, timeout=20):
@@ -204,6 +219,13 @@ def test_http(app):
         assert code == 200 and json.loads(body) == {"watched": True}
         code, body = call("/api/state")
         assert code == 200 and by_kind(json.loads(body), "elf")[0]["status"] == "missing"
+        # polled state: gzipped, and an empty 304 while unchanged
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/state", headers={"Accept-Encoding": "gzip"})) as r:
+            tag, zipped = r.headers["ETag"], r.headers["Content-Encoding"] == "gzip"
+            assert zipped and json.loads(gzip.decompress(r.read()))["nodes"]
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(base + "/api/state", headers={"If-None-Match": tag}))
+        assert e.value.code == 304
         code, body = call("/api/command", {"line": "get cylces"})
         assert code == 400 and "did you mean 'cycles'" in json.loads(body)["error"]
         assert call("/api/nope")[0] == 404
@@ -236,38 +258,73 @@ def test_uses_are_transitive_and_include_when_selections(app):
     assert "cpu" not in elf["uses"] and "cpu" not in cyc[("iss", ())]["uses"]
 
 
-def test_state_reuses_its_plan_until_something_changes(app, monkeypatch):
+def test_plans_only_when_something_changed(app, monkeypatch):
     import pycrossflow.web as web
     plans = []
-    plan_all = App._plan_all
-    monkeypatch.setattr(App, "_plan_all", lambda self: (plans.append(1), plan_all(self))[1])
+    full = App._plan_full
+    monkeypatch.setattr(App, "_plan_full", lambda self, *a: (plans.append(1), full(self, *a))[1])
+    monkeypatch.setattr(web, "CHECK", 0)
 
     app.state(), app.state()
-    assert len(plans) == 1                        # idle, and planned less than REPLAN seconds ago
+    assert len(plans) == 1                        # nothing changed since
     app.command("get elf sw.bench=coremark --dry")
-    assert by_kind(app.state(), "elf")[0]["status"] == "missing" and len(plans) == 2   # new request
+    assert by_kind(app.state(), "elf")[0]["status"] == "missing" and len(plans) == 1   # a new request alone
 
     app.flow.get("elf", {"sw.bench": "coremark"})  # built behind the UI's back, as from a terminal
-    assert by_kind(app.state(), "elf")[0]["status"] == "missing" and len(plans) == 2
-    assert by_kind(app.state(fresh=True), "elf")[0]["status"] == "fresh" and len(plans) == 3
-    monkeypatch.setattr(web, "REPLAN", 0)
+    app.checked = 0
+    assert by_kind(app.state(), "elf")[0]["status"] == "fresh" and len(plans) == 2     # the store changed
+    app.checked = 0
     app.state()
-    assert len(plans) == 4                        # idle, and the plan is old
+    assert len(plans) == 2                        # checked again: nothing changed
+    src = Path("sw/bench/coremark.c")
+    src.write_text(src.read_text() + "\n// edited\n")
+    app.checked = 0
+    assert by_kind(app.state(), "elf")[0]["status"] == "stale" and len(plans) == 3     # an input changed
+    app.state(fresh=True)
+    assert len(plans) == 4                        # the page asked
 
-    # while a job runs, polls reuse the plan made when it started; its engine gives live statuses
-    monkeypatch.setattr(web, "REPLAN", 30)
+    # a running job: no checks; its engine gives the statuses; when it ends, one plan
     gate = sys.modules["crossflow"].GATE
     n = app.command("get slow")["job"]
     for _ in range(100):
         if [x["status"] for x in by_kind(app.state(), "slow")] == ["running"]:
             break
         time.sleep(0.05)
-    started = len(plans)
-    assert [x["status"] for x in by_kind(app.state(), "slow")] == ["running"] and len(plans) == started
+    during = len(plans)
+    app.checked = 0
+    assert [x["status"] for x in by_kind(app.state(), "slow")] == ["running"] and len(plans) == during
     gate.set()
     wait(app, n)
-    assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == started + 1
+    assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == during + 1
 
+
+def test_the_page_never_waits_for_a_plan(app):
+    mod = sys.modules["crossflow"]
+    wait(app, app.command("get gated")["job"])
+    wait(app, app.command("get elf sw.bench=coremark")["job"])
+    fresh = App(app.flow)          # a new server: nothing planned yet, and planning is held up
+    mod.PLAN_GATE.clear()
+    try:
+        t0 = time.time()
+        for _ in range(100):
+            st = fresh.state()
+            if st["nodes"]:
+                break
+            time.sleep(0.05)
+        assert time.time() - t0 < 5 and st["planning"]
+        assert {n["status"] for n in st["nodes"]} == {"checking"} and len(st["nodes"]) == 2   # elf, gated
+        t0 = time.time()
+        assert fresh.command("ls")["job"] and fresh.command("get cycles sw.bench=median --dry")
+        assert time.time() - t0 < 2                # commands don't queue behind the plan
+    finally:
+        mod.PLAN_GATE.set()
+    for _ in range(200):
+        st = fresh.state()
+        if not st["planning"] and st["requests"]:
+            break
+        time.sleep(0.05)
+    status = {n["point"].get("sw.bench"): n["status"] for n in by_kind(st, "elf")}
+    assert status == {"coremark": "fresh", "median": "missing"} and by_kind(st, "cycles")
 
 def test_paths_open_as_files(app):
     wait(app, app.command("get elf sw.bench=coremark")["job"])
