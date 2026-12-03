@@ -340,28 +340,28 @@ earlier number is given.
 
 ## Web UI (webui branch)
 
-79. **The web UI is optional and outside the core.**
+80. **The web UI is optional and outside the core.**
     - The server (`pycrossflow/web.py`) is imported only by `xflow web`. The core changed by
       two small hooks: `cli.parser()` (so the UI parses commands exactly like the CLI) and
       `Engine.action_deps`.
     - The core is therefore ~2053 lines without `web.py`, against the ~2050 target.
     - `web.py` uses the standard library only.
-80. **The built page is committed** into `pycrossflow/webui/` and shipped as package data, so
+81. **The built page is committed** into `pycrossflow/webui/` and shipped as package data, so
     users need neither npm nor Node. `tests/test_web.py` checks that the build is complete.
-81. **Stack: Vite + Preact + TypeScript, and dagre for the layout.** The graph is hand-drawn
+82. **Stack: Vite + Preact + TypeScript, and dagre for the layout.** The graph is hand-drawn
     SVG, without a graph library: the page is about 96 KB of JavaScript, 33 KB gzipped. System
     fonts only, because a local tool shouldn't depend on font CDNs.
-82. **What the graph shows.**
+83. **What the graph shows.**
     - Every stored artifact, re-planned dry at its recorded point. Planning decides fresh or
       stale; if the flow no longer produces that id at that point, the artifact is an
       *orphan*.
     - Plus the points of watched requests: any `get` or `do` the UI planned or built. They
       persist in `<store>/web.json` and are removed from the left pane.
     - The whole parameter space is never enumerated.
-83. **One command path.** The composer, the command line and every button send an `xflow`
+84. **One command path.** The composer, the command line and every button send an `xflow`
     command line to `/api/command`; the server parses it with `cli.parser()`. `get --dry`
     and `do --dry` add a watched request, and `get` also watches its request.
-84. **Jobs run in the server process.** Builds use a normal `Engine`, in a thread per job;
+85. **Jobs run in the server process.** Builds use a normal `Engine`, in a thread per job;
     concurrent jobs share the store's locks like separate processes do.
     - Live states come from the job's engine: `queued` until the out dir has a
       `crossflow.log`, then `running`, then `built`.
@@ -369,34 +369,34 @@ earlier number is given.
     - Actions run in a job thread too (not the main thread), with
       `<store>/work/<action>/action.log` as their job log, so `logged()` and `sh()` write
       there. GUI tools still open on the server's display.
-85. **`show`, `ls` and `gc` capture the CLI's own text output** and show it as a finished job,
+86. **`show`, `ls` and `gc` capture the CLI's own text output** and show it as a finished job,
     under a lock, because `redirect_stdout` is process-wide.
-86. **Polling, not push.** The page polls `/api/state` every 1.2 s while a job runs, every
+87. **Polling, not push.** The page polls `/api/state` every 1.2 s while a job runs, every
     10 s otherwise, and on refocus. Logs are tailed by byte offset. Each poll re-plans the
     stored artifacts; a full matrix of about 200 nodes plans in well under a second.
-87. **Localhost by default.** The API can run any rule of the project. `--host` on another
+88. **Localhost by default.** The API can run any rule of the project. `--host` on another
     address prints a warning, and there is no authentication.
-88. **`/api/reload` re-imports the project** (after editing it) and is refused while jobs run.
-89. **Point labels show only the keys that tell nodes of a kind apart**, by their last segment
+89. **`/api/reload` re-imports the project** (after editing it) and is refused while jobs run.
+90. **Point labels show only the keys that tell nodes of a kind apart**, by their last segment
     (`bench=median`).
-90. **Layout and initial view.**
+91. **Layout and initial view.**
     - The layout is left to right; a button switches to top-down.
     - A graph too big to read when fitted starts at 85% scale, top left, and you pan from
       there (on phones in particular).
-91. **The demo build** (`npm run build:demo`) answers from `demo/demo.json`, written by
+92. **The demo build** (`npm run build:demo`) answers from `demo/demo.json`, written by
     `webui/scripts/snapshot.py`, and refuses commands. It exists so the UI can be looked at
     without a server, for example on a phone. Paths under the project root are rewritten to
     `~/<project>`.
-92. **Filtering by variant and param uses what an artifact depends on, not its point.**
+93. **Filtering by variant and param uses what an artifact depends on, not its point.**
     - A point holds only what was asked for, so a default (`cpu` unset) or a dep's config
       would be invisible to a point filter.
     - `uses` takes each node's reads, adds the variant of every group whose fields it read and
       of every `when` its rule matched, and unions them over its deps. An elf compiled for a
       bench doesn't depend on the CPU; its cycle count does.
-93. **Keys an artifact doesn't use pass a filter by default.** `cpu=picorv32` keeps the shared
+94. **Keys an artifact doesn't use pass a filter by default.** `cpu=picorv32` keeps the shared
     software build in view, so the lineage of the filtered results stays whole. A checkbox
     makes the filter strict.
-94. **The filter lists only keys that tell artifacts apart.** Keys with one value, and group
+95. **The filter lists only keys that tell artifacts apart.** Keys with one value, and group
     fields that only mirror the variant (`cpu.xlen` when every variant has one value), hide
     behind "Show all N keys".
     - Point labels read from `uses` too. Per kind, keys are picked greedily by how many pairs of
@@ -405,15 +405,15 @@ earlier number is given.
     - Each node then keeps only the keys it needs, fields dropped before variants, in the order
       picked, so the most telling value comes first and survives truncation:
       `bench=median icache=4096` next to `bench=median cpu=picorv32`.
-95. **On a phone the filters live in a sheet** opened from the Graph tab's Filter button, with
+96. **On a phone the filters live in a sheet** opened from the Graph tab's Filter button, with
     a live count, rather than on the Browse tab, so filtering doesn't hide the graph.
-96. **Big graphs: measured, then fixed where the time went.** `scripts/synth.py` writes
+97. **Big graphs: measured, then fixed where the time went.** `scripts/synth.py` writes
     synthetic snapshots and `npm run perf` times the interactions, with a frame-gap budget.
     - Before: 1000 nodes took minutes to lay out (dagre, with wide fan-in), and every pan
       frame, hover and selection re-rendered every node.
     - After: 10,000 load in about 0.4 s. Pan, zoom, hover and select stay at one frame;
       filters take 0.1–0.15 s.
-97. **dagre up to 600 nodes plus edges, a layered layout of our own above.** dagre looks best
+98. **dagre up to 600 nodes plus edges, a layered layout of our own above.** dagre looks best
     for the usual graph (crossing reduction, edges routed around nodes), so small graphs look
     as before.
     - The layered layout: ranks by longest path, each node then pulled towards its users;
@@ -421,22 +421,22 @@ earlier number is given.
       mean. It runs in about 0.1 s at 10,000 nodes.
     - It doesn't route long edges around nodes. At that size the picture is about structure,
       not single edges.
-98. **The view is not state.** Panning writes the layer's transform attribute directly. A
+99. **The view is not state.** Panning writes the layer's transform attribute directly. A
     re-render is scheduled once per frame, and only when something drawn from the view must
     follow (the popover, or the drawn window). The node and edge layer is a component that
     re-renders only when its inputs change.
-99. **Draw the window, and draw zoomed out differently.**
+100. **Draw the window, and draw zoomed out differently.**
     - Over 300 nodes, only the viewport and 30% around it is drawn.
     - Below zoom 0.45, nodes and edges become one SVG path per look. Thousands of elements
       would make every pan frame slow, and text is unreadable at that size anyway. Clicks hit
       the layout's boxes; there is no hover popover when zoomed out.
     - Under 300 nodes, everything is drawn, so the DOM stays complete for small graphs.
-100. **Labels: the same rules, counted instead of enumerated.** Node pairs a key list doesn't
+101. **Labels: the same rules, counted instead of enumerated.** Node pairs a key list doesn't
     tell apart are counted per pair of key signatures, from integer class numbers per key list,
     rather than by visiting every pair. The results are the same as before (checked against the
     old version), at about 15 ms instead of 300 ms for 1000 nodes.
     - Labels are cached per kind by node ids, since an id fixes the point and config.
-101. **(Replaced by 106.) The server reuses its plan rather than re-planning on every poll.** Planning 2800 stored
+102. **(Replaced by 107.) The server reuses its plan rather than re-planning on every poll.** Planning 2800 stored
     artifacts takes 1.2 s, as long as the poll interval while a job runs. Rules for reuse:
     - while a job runs, the plan made when it started is reused, and the job's engine gives
       the statuses that change;
@@ -446,7 +446,7 @@ earlier number is given.
     - The engine's planning thread pool was left alone. For dry runs one thread is twice as fast
       on small rules, but planning can be I/O-bound (globbing and hashing large trees), where the
       pool helps.
-102. **Paths open in a new tab, served only from the project and its store.**
+103. **Paths open in a new tab, served only from the project and its store.**
     - The server marks which field values are paths, since JSON turns a `Path` into a string.
     - `/api/file` refuses anything outside the project root and the store (`..` normalized;
       symbolic links inside are followed, being the project's own). An artifact pointing at,
@@ -456,11 +456,11 @@ earlier number is given.
     - HTML, SVG and XML get `Content-Security-Policy: sandbox`. They render, but can't run
       scripts against the UI's API, which can start builds. PDFs and images aren't sandboxed,
       since Chrome won't show a sandboxed PDF.
-103. **A node and its popover hover as one.** Leaving the node starts a 300 ms grace period; the
+104. **A node and its popover hover as one.** Leaving the node starts a 300 ms grace period; the
     pointer reaching the popover cancels it. So the popover's links can be clicked and a long
     one scrolled, and moving to another node switches at once. Popovers also stay below the
     toolbar.
-104. **Idle means idle.** Measured, an open page with no job running draws no frames and uses
+105. **Idle means idle.** Measured, an open page with no job running draws no frames and uses
     about 0.1% of a core; so does the server. While a job ran, though, the page redrew 60 frames
     a second: the running nodes' pulse was a smooth opacity animation, and SVG elements can't be
     animated by the compositor, so each frame repainted the graph. On a big graph, or a browser
@@ -473,7 +473,7 @@ earlier number is given.
     - a rule that calls `sys.exit()` hung its request (its `SystemExit` was lost in a future's
       callback), leaving the job, and so the pulse and the fast polling, running forever. It now
       fails the node like any other error, in the CLI too.
-105. **An invocation globs and hashes each source tree once.** A project with 11,800 stored
+106. **An invocation globs and hashes each source tree once.** A project with 11,800 stored
     entries took 100 s per plan. Its rules globbed the same trees for every node: about
     100,000 globs and 1.5 million `isfile` calls per plan. A synthetic copy (10,830 nodes,
     globs of about 1,500 files) planned in what would be 34 minutes.
@@ -486,7 +486,7 @@ earlier number is given.
     - The synthetic plan now takes 9 s; with the server's other costs, about 20 s.
     - SPEC 5.2 already allowed caching file hashes per invocation. Globs are cached the same
       way: an invocation sees its sources as they were when it first read them.
-106. **The server never plans on a request.** This replaces 101.
+107. **The server never plans on a request.** This replaces 102.
     - **Why:** state() planned under the lock that commands take too, so with a 100 s plan,
       the Run button waited 100 s. The page stayed empty until the first plan, and an idle page
       re-planned every 30 s, which with plans that long meant planning without pause.
@@ -508,7 +508,7 @@ earlier number is given.
     - **Result:** on the synthetic project, the first answer is instant, the store shows after
       4 s and the statuses after 12–20 s. A command answers in 10 ms, even mid-plan. An idle
       server uses under 1% of a core.
-107. **Shift-click hides.** Each filter chip, and each status pill in the header, has three
+108. **Shift-click hides.** Each filter chip, and each status pill in the header, has three
     states.
     - A click shows only what it matches, as before; a shift-click hides it.
     - A plain click on a hidden chip shows it again rather than switching it to "only", so
@@ -518,7 +518,7 @@ earlier number is given.
     - Phones have no shift key: right-click (long-press on Android) also hides. iOS Safari
       doesn't fire that, so there the filter is show-only.
     - Hidden chips are struck through with a dashed border, and count in the Filter button.
-108. **Job results are data, linked to the rest of the page.**
+109. **Job results are data, linked to the rest of the page.**
     - **Why:** the jobs pane showed the CLI's text table, which the page couldn't connect to
       anything.
     - **Server:** a finished job carries rows, from the same (point, node, result) triples
