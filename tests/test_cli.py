@@ -348,3 +348,5 @@ def test_ls_stored_lists_artifacts_by_kind_fresh_or_stale(example, capsys):
     assert main(["ls", "--stored", "--status", "stal"]) == 2 and "did you mean 'stale'" in capsys.readouterr().err
     assert main(["ls", "cycles"]) == 2 and "add --stored" in capsys.readouterr().err
     assert main(["ls", "--stored", "cylces"]) == 2 and "did you mean 'cycles'" in capsys.readouterr().err
+    assert main(["ls", "--stored", "old_kind"]) == 0                          # a kind only the store has
+    assert capsys.readouterr().out.startswith("old_kind  1 stored: 1 orphan")

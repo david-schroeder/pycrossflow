@@ -315,12 +315,16 @@ def _ls_stored(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow ls --stored [KIND ...]`: every stored artifact (its latest entry) by kind, with its
     point and whether it is fresh or stale, planned dry (nothing is built). An entry the flow no
     longer produces at its point (its kind, keys or rule changed) is an orphan."""
-    kinds = [flow.kind(k)._xf_kind for k in a.kinds]
     want = {x.strip() for x in (a.status or "").split(",") if x.strip()}
     if want - set(STORED_STATUSES):
         bad = sorted(want - set(STORED_STATUSES))[0]
         raise FlowError(f"no status {bad!r}; statuses: {', '.join(STORED_STATUSES)}{suggest(bad, STORED_STATUSES)}")
-    metas = {i: m for i, m in Store(flow.root).entries().items() if not kinds or m.get("kind") in kinds}
+    metas = Store(flow.root).entries()
+    known = list(flow.kinds) + sorted({m.get("kind") for m in metas.values()} - set(flow.kinds) - {None})
+    for k in a.kinds:   # the flow's kinds, and those only the store still has (orphans)
+        if k not in known:
+            raise FlowError(f"unknown kind {k!r}; kinds: {', '.join(known)}{suggest(k, known)}")
+    metas = {i: m for i, m in metas.items() if not a.kinds or m.get("kind") in a.kinds}
     rows: dict[str, tuple[str, str]] = {}   # id -> (status, reason)
     todo: dict[Any, list[tuple[str, Any]]] = {}
     for i, m in metas.items():

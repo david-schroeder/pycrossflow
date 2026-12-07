@@ -27,7 +27,7 @@ HEADERS = {   # name: (section header, sub-heading, header text transform)
 # statuses and actions by the colour they get
 TONES = {"fresh": "ok", "built": "ok", "use": "ok", "stale": "warn", "reused": "warn", "reuse": "warn",
          "failed": "bad", "blocked": "bad", "missing": "run", "pending": "run", "build": "run",
-         "n/a": "dim", "infeasible": "dim"}
+         "n/a": "dim", "infeasible": "dim", "orphan": "dim"}
 
 
 def colors(stream: TextIO | None = None) -> bool:
