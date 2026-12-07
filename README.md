@@ -180,7 +180,9 @@ cycles  c787eb57185b  stale -> build  cpu=big sw.bench=hello
 `show` shortens long values (a list of hundreds of files, say) and only counts the input files
 when there are many. It says which, and how to see one in full: `--part fields.files`,
 `--part reads.cpu.top`, `--part files` (each file's hash, then its name), or `-v` for all of
-it. `--json` gives the same as JSON. On a terminal, output is coloured: labels bold, main
+it. `--json` gives the same as JSON. `xflow ls --stored` lists what the store holds, by
+kind: each artifact's point, whether it is fresh or stale, and when it was built (add kinds,
+or `--status stale`, to narrow it). On a terminal, output is coloured: labels bold, main
 values highlighted, the rest dim. `XFLOW_HEADERS=magenta|underline|bar|caps` picks how section
 headers look, `NO_COLOR=1` turns colours off, and pipes get plain text.
 
@@ -274,6 +276,7 @@ xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
+xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh or stale
 xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
 ```
 

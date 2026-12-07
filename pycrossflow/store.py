@@ -45,6 +45,14 @@ class Store:
         except OSError:
             return None
 
+    def entries(self) -> dict[str, dict[str, Any]]:
+        """id -> the meta.json of its latest entry, for every stored id."""
+        out = {}
+        for latest in sorted(self.dir.glob("*/latest")) if self.dir.exists() else []:
+            with contextlib.suppress(OSError, ValueError):
+                out[latest.parent.name] = json.loads((latest.parent / latest.read_text().strip() / "meta.json").read_text())
+        return out
+
     @contextlib.contextmanager
     def lock(self, id: str) -> Iterator[None]:
         """Exclusive inter-process lock (flock) for `id`."""

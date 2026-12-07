@@ -7,6 +7,7 @@ import json
 import os
 import shlex
 import sys
+import time
 import typing
 from pathlib import Path
 from typing import Any
@@ -307,9 +308,75 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
     return 0
 
 
+STORED_STATUSES = ("fresh", "stale", "orphan", "n/a", "infeasible", "pending", "blocked", "failed")
+
+
+def _ls_stored(flow: Flow, a: argparse.Namespace) -> int:
+    """`xflow ls --stored [KIND ...]`: every stored artifact (its latest entry) by kind, with its
+    point and whether it is fresh or stale, planned dry (nothing is built). An entry the flow no
+    longer produces at its point (its kind, keys or rule changed) is an orphan."""
+    kinds = [flow.kind(k)._xf_kind for k in a.kinds]
+    want = {x.strip() for x in (a.status or "").split(",") if x.strip()}
+    if want - set(STORED_STATUSES):
+        bad = sorted(want - set(STORED_STATUSES))[0]
+        raise FlowError(f"no status {bad!r}; statuses: {', '.join(STORED_STATUSES)}{suggest(bad, STORED_STATUSES)}")
+    metas = {i: m for i, m in Store(flow.root).entries().items() if not kinds or m.get("kind") in kinds}
+    rows: dict[str, tuple[str, str]] = {}   # id -> (status, reason)
+    todo: dict[Any, list[tuple[str, Any]]] = {}
+    for i, m in metas.items():
+        try:
+            p = flow.schema().point(m["point"])
+            flow.schema().flatten(p)
+            todo.setdefault(flow.kind(m["kind"]), []).append((i, p))
+        except Exception as e:   # its kind or keys are gone
+            rows[i] = ("orphan", f"{type(e).__name__}: {e}" if not isinstance(e, FlowError) else str(e))
+    eng = Engine(flow, dry=True)
+    with _results_only_on_stdout():
+        for kind, items in todo.items():
+            for (i, _), (_, n, r) in zip(items, eng.run(kind, [p for _, p in items])):
+                if n is not None and n.id == i:
+                    rows[i] = (n.status or "stale", "")
+                elif n is None:
+                    rows[i] = (r.status, r.reason)
+                else:
+                    rows[i] = ("orphan", f"the flow now makes {n.id[:12]} at this point")
+    shown = {i: m for i, m in metas.items() if not want or rows[i][0] in want}
+    if a.json:
+        print(json.dumps([{"kind": m["kind"], "id": i, "point": m["point"], "status": rows[i][0], "reason": rows[i][1],
+                           "built": m.get("start"), "entry": str(Store(flow.root).dir / i / m["fp"])}
+                          for i, m in shown.items()], indent=1, default=str))
+        return 0
+    if not shown:
+        print(term.style("nothing stored" + (" matches" if metas else ""), "dim"))
+        return 0
+    order = [k for k in flow.kinds if any(m["kind"] == k for m in shown.values())]
+    order += sorted({m["kind"] for m in shown.values()} - set(order))   # kinds the flow no longer has
+    counts = lambda ids: ", ".join(f"{sum(rows[i][0] == s for i in ids)} {s}" for s in STORED_STATUSES
+                                   if any(rows[i][0] == s for i in ids))
+    for n_, k in enumerate(order):
+        ids = [i for i, m in shown.items() if m["kind"] == k]
+        keys = sorted({key for i in ids for key in shown[i]["point"]})
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+        ids.sort(key=lambda i: [(0, v, "") if num(v) else (1, 0, _fmt(v)) if key in shown[i]["point"] else (2, 0, "")
+                                for key in keys for v in [shown[i]["point"].get(key)]] + [(3, 0, i)])   # numbers as numbers
+        table = [[(_fmt(shown[i]["point"][key]), "label") if key in shown[i]["point"] else ("–", "dim") for key in keys] +
+                 [(rows[i][0], "status"),
+                  (time.strftime("%Y-%m-%d %H:%M", time.localtime(shown[i]["start"])), "dim") if shown[i].get("start") else "",
+                  (i[:12], "dim"), (rows[i][1], "dim")] for i in ids]
+        print(("\n" if n_ else "") + term.head(k) + term.style(f"  {len(ids)} stored: {counts(ids)}", "dim"))
+        print(term.table(table, header=[*keys, "status", "built", "id", "note"]))
+    if len(order) > 1:
+        print("\n" + term.style("all", "label") + term.style(f"  {len(shown)} stored: {counts(list(shown))}", "dim"))
+    return 0
+
+
 def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow ls`: groups, params, kinds, rules and actions by module, resources (--json: all).
-    Long values (a domain, a variant's list) are shortened unless -v."""
+    Long values (a domain, a variant's list) are shortened unless -v. --stored lists the store."""
+    if getattr(a, "stored", False):
+        return _ls_stored(flow, a)
+    if getattr(a, "kinds", None) or getattr(a, "status", None):
+        raise FlowError("kinds and --status list stored artifacts: add --stored")
     d = flow.describe()
     if a.json:
         print(json.dumps(d, indent=1))
@@ -398,6 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--link", metavar="DIR", help="symlink results to DIR/<k=v,...>")
     g.add_argument("--json", action="store_true", help="print results as JSON")
     ls = sub.add_parser("ls", parents=[common(argparse.SUPPRESS)], help="list the project's declarations")
+    ls.add_argument("kinds", nargs="*", metavar="KIND", help="with --stored: only these kinds")
+    ls.add_argument("--stored", action="store_true",
+                    help="list stored artifacts by kind: point, fresh or stale, when built (planned, nothing built)")
+    ls.add_argument("--status", metavar="S1,S2", help="with --stored: only these statuses (fresh, stale, orphan, ...)")
     ls.add_argument("--json", action="store_true", help="everything, as JSON")
     ls.add_argument("-v", "--verbose", action="store_true", help="show long values (domains, lists) in full")
     sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")

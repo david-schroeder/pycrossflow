@@ -286,12 +286,14 @@ xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
                                  # id, fp, status, reads, input files, fields, dep tree
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
+xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh or stale
 xflow gc                         # mark-and-sweep (§6)
 ```
 Output is meant for reading:
 - Listings are tables whose columns line up. On a terminal too narrow for them, the last column (free text) is cut first, then the widest others, marked `…`. Output that isn't to a terminal is never cut.
 - On a terminal, output is styled: section headers, labels (bold), main values (highlight colour), the rest dim, statuses by tone. `NO_COLOR` turns that off and `FORCE_COLOR` forces it. `XFLOW_HEADERS=magenta|underline|bar|caps` picks the section header style (default: `magenta`).
 - `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
+- `ls --stored` lists every stored artifact (the latest entry of each id) by kind: its point, status and build time. Statuses come from a dry plan of the stored points, so nothing is built. An entry the flow no longer produces at its point (its kind, keys or rule changed) is `orphan`, with the reason. `KIND ...` and `--status` narrow the list, and `--json` gives it as JSON.
 - `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
 - `group=variant`: select a variant; `group=a,b` sweeps.

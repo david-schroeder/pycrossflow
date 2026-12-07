@@ -313,3 +313,38 @@ def test_terminal_styles_and_widths(monkeypatch, capsys):
     assert all(len(line) <= 40 for line in plain.splitlines()) and "…" in plain
     assert term.brief(list(range(100)))[0] == "[100 entries: 0, …]" and term.brief([1, 2]) == ("[1, 2]", False)
     assert term.brief({str(i): i for i in range(40)})[0] == "{40 keys: '0', '1', '2', …}"
+
+
+def test_ls_stored_lists_artifacts_by_kind_fresh_or_stale(example, capsys):
+    d, calls, log = example
+    assert main(["ls", "--stored"]) == 0 and "nothing stored" in capsys.readouterr().out
+    main(["get", "cycles", "sw.bench=coremark,median,dhrystone", "cpu=turvo32,picorv32"])
+    (d / "sw/bench/median.c").write_text((d / "sw/bench/median.c").read_text() + "// edited\n")
+    store = d / ".crossflow/store"   # an entry whose kind the flow no longer has: an orphan
+    some = next(p for p in sorted(store.iterdir()) if json.loads((p / (p / "latest").read_text() / "meta.json").read_text())["kind"] == "elf")
+    gone = store / "0000000000orphan0000"
+    shutil.copytree(some, gone)
+    meta = gone / (gone / "latest").read_text() / "meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "kind": "old_kind", "id": gone.name}))
+    capsys.readouterr()
+
+    assert main(["ls", "--stored"]) == 0
+    out = capsys.readouterr().out
+    cyc = out[out.index("cycles  6 stored"):].split("\n\n")[0].splitlines()
+    assert cyc[0] == "cycles  6 stored: 4 fresh, 2 stale"
+    assert cyc[1].split() == ["cpu", "sw.bench", "status", "built", "id"]
+    assert [r.split()[:3] for r in cyc[2:]] == [["picorv32", "coremark", "fresh"], ["picorv32", "dhrystone", "fresh"],
+                                                ["picorv32", "median", "stale"], ["turvo32", "coremark", "fresh"],
+                                                ["turvo32", "dhrystone", "fresh"], ["turvo32", "median", "stale"]]
+    assert re.search(r"old_kind  1 stored: 1 orphan\n.*\n.*orphan .*unknown kind 'old_kind'", out)
+    assert out.rstrip().endswith("all  14 stored: 10 fresh, 3 stale, 1 orphan")
+    assert main(["ls", "--stored", "cycles", "--status", "stale"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("cycles  2 stored: 2 stale") and "fresh" not in out and "elf" not in out
+    assert main(["ls", "--stored", "--status", "stale,orphan", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert sorted(r["status"] for r in rows) == ["orphan", "stale", "stale", "stale"]   # median's elf too
+    assert all(Path(r["entry"]).is_dir() and r["built"] for r in rows)
+    assert main(["ls", "--stored", "--status", "stal"]) == 2 and "did you mean 'stale'" in capsys.readouterr().err
+    assert main(["ls", "cycles"]) == 2 and "add --stored" in capsys.readouterr().err
+    assert main(["ls", "--stored", "cylces"]) == 2 and "did you mean 'cycles'" in capsys.readouterr().err

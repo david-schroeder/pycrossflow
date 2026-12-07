@@ -316,6 +316,18 @@ earlier number is given.
     `xflow get` waited forever. The run now catches it like any other error: the log tail is
     shown and the entry moved to `failed/`. The callback also turns any exception into a
     failure.
+82. **`xflow ls --stored` lists the store, by kind, with fresh or stale.**
+    - **Why `ls`:** it is an option of `ls`, which lists what a project has; `--stored` lists
+      what it has built.
+    - **Fresh or stale:** reading `meta.json` tells which entries exist, not whether they are
+      fresh. That takes a dry plan of their points, as the web UI does: 11 s for 10,830
+      entries with 80.
+    - **Orphans:** an entry the flow no longer produces at its point (an unknown kind or key,
+      or a different id now) shows as `orphan`, with the reason. `gc` keeps those entries,
+      since `latest` still reaches them; this shows which ones they are.
+    - **Columns:** one table per kind, whose columns are the keys set in any of its points
+      (`–` for a default), then status, build time and id. Rows sort by point, numbers as
+      numbers.
 
 ## Proposed
 
