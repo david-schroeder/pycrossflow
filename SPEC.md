@@ -229,7 +229,7 @@ def program(c):
 `id = H(rule.name, kind, version, reads, globs, sorted dep ids)`, where `reads` is `{key: resolved value}` for every tracked field or property read. Two points that agree on everything a rule cares about, directly or through its deps, get the same id and are built once.
 
 ### 5.2 fp (what it was built from)
-`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting and decorators don't count. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`.
+`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting and decorators don't count. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`. Likewise an invocation reads each glob of `c.files()` once: the rules of a sweep share their source trees.
 
 ### 5.3 Status and policy
 | status | condition |

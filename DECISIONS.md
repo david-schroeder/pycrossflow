@@ -297,6 +297,25 @@ earlier number is given.
     - **Files:** a file's hash comes before its name, so the fixed-width column lines up.
     - **Where:** the presentation helpers are in `term.py` (about 120 lines). The CLI grows by
       about 100 lines.
+80. **An invocation globs and hashes each source tree once.** A project with 11,800 stored
+    entries took 100 s to plan. Its rules globbed the same trees for every node: about
+    100,000 globs and 1.5 million `isfile` calls per plan. A synthetic copy (10,830 nodes,
+    globs of about 1,500 files) planned in what would be 34 minutes.
+    - The engine caches each glob, and each union of globs, already sorted. Sorting uses a key
+      equal to pathlib's order, without its slow comparisons.
+    - Each distinct file set's hashes and canonical JSON are computed once. Its JSON is spliced
+      into the fp's bytes, so fps are unchanged (checked against the previous engine; a test
+      checks the fp still equals `H(...)`). File sets are keyed by the node's globs, which
+      determine its files within an invocation.
+    - The synthetic plan now takes 9 s.
+    - SPEC 5.2 already allowed caching file hashes per invocation. Globs are cached the same
+      way: an invocation sees its sources as they were when it first read them.
+    - This was first made for the web UI, which plans every stored artifact (web UI branch).
+81. **A rule that calls `sys.exit()` fails, rather than hanging the request.** Its
+    `SystemExit` was lost in a future's done-callback, so the node never finished and
+    `xflow get` waited forever. The run now catches it like any other error: the log tail is
+    shown and the entry moved to `failed/`. The callback also turns any exception into a
+    failure.
 
 ## Proposed
 

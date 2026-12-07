@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import glob
 import hashlib
 import os
 import shlex
@@ -13,8 +14,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .config import FlowError, H, Point, say, suggest, warn
-from .rules import Artifact, Blocked, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome, Pending
+from .config import FlowError, H, Point, canon, say, suggest, warn
+from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome, Pending,
+                    path_order)
 from .store import Store
 
 _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
@@ -167,6 +169,11 @@ class Engine:
         self.memo: dict[tuple[type, Point], _Entry] = {}
         self.nodes: dict[str, Node] = {}
         self.waiting: dict[int, _Entry] = {}
+        # Rules of a sweep glob and hash the same source trees: an invocation reads each glob,
+        # and each distinct file set's hashes and canonical JSON, once (SPEC 5.2 allows this).
+        self.globs: dict[tuple[str, ...], tuple[Path, ...]] = {}
+        self.filesets: dict[tuple[str, ...], tuple[dict[str, str], str]] = {}
+        self.glob_lock = threading.RLock()
         self.lock = threading.RLock()
         self.local = threading.local()
 
@@ -243,6 +250,7 @@ class Engine:
             raise NotApplicable(f"action {action.describe()} does not apply at {point}")
         ctx = Ctx(self, point, cfg)
         run = self._call_plan(action, ctx)
+        self.action_deps = ctx.deps
         for f in [self.ensure(d) for d in ctx.deps]:
             f.result()
         for d in ctx.deps:
@@ -264,6 +272,16 @@ class Engine:
         raise Blocked(f"{node.name} {r.status}: {r.reason}")
 
     # ---- deciding and building -----------------------------------------------------
+
+    def glob(self, *patterns: str) -> tuple[Path, ...]:
+        """The files (not directories) matching any of some absolute globs, sorted as paths sort;
+        read once per invocation (planning threads wait for the first rather than glob too)."""
+        with self.glob_lock:
+            if patterns not in self.globs:
+                hits = {Path(os.path.normpath(p)) for g in patterns for p in glob.glob(g, recursive=True)
+                        if os.path.isfile(p)} if len(patterns) == 1 else {p for g in patterns for p in self.glob(g)}
+                self.globs[patterns] = tuple(sorted(hits, key=path_order))
+            return self.globs[patterns]
 
     def ensure(self, node: Node) -> Future:
         """Future of `node`'s result; decides (and builds) once all deps are done."""
@@ -305,9 +323,15 @@ class Engine:
             if r.status == "infeasible":
                 return Outcome("infeasible", f"{d.kind._xf_kind} infeasible: {r.reason}")
             return Outcome("blocked", f"{d.name} {r.status}: {r.reason}")
-        node.file_hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
-        node.fp = H(node.id, node.rule.code, node.file_hashes,
-                    {d.id: d.chosen_fp for d in node.deps})
+        key = tuple(node.globs)   # a node's files are its globs' (cached) matches
+        if key not in self.filesets:
+            hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
+            self.filesets[key] = (hashes, canon(hashes))
+        node.file_hashes, files = self.filesets[key]
+        deps = {d.id: d.chosen_fp for d in node.deps}
+        # = H(node.id, node.rule.code, node.file_hashes, deps), with the file set's JSON reused
+        node.fp = hashlib.sha256(f"[{canon(node.id)},{canon(node.rule.code)},{files},{canon(deps)}]"
+                                 .encode()).hexdigest()[:20]
         done = self.store.complete(node.id)
         node.status = "fresh" if node.fp in done else "stale" if done else "missing"
         forced = node.kind._xf_kind in self.force
@@ -330,7 +354,8 @@ class Engine:
         if self.dry:
             return Outcome("pending", "would be built")
         fut = self.executor.submit(lambda: self._build(node), node.rule.resources)
-        fut.add_done_callback(lambda f: self._finish(node, f.result()))
+        fut.add_done_callback(lambda f: self._finish(node, f.result() if f.exception() is None else
+                                                     Outcome("failed", f"{type(f.exception()).__name__}: {f.exception()}")))
         return None
 
     def _build(self, node: Node) -> Artifact | Outcome:
@@ -353,7 +378,7 @@ class Engine:
                     result.out = out
                 except Infeasible as e:
                     result = Outcome("infeasible", e.reason)
-                except Exception as e:
+                except BaseException as e:  # sys.exit() in a rule fails it like any error
                     with open(out / "crossflow.log", "a") as f:
                         f.write(traceback.format_exc())
                     tail = (out / "crossflow.log").read_text(errors="replace").splitlines()[-20:]

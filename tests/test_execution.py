@@ -1,4 +1,5 @@
 """M4: resource-aware execution, sh and logging, keep-going, failed/, dynamic deps."""
+import sys
 import threading
 import time
 
@@ -101,6 +102,27 @@ def test_failure_blocks_only_dependents(proj, tmp_path):
     assert isinstance(rows["coremark"], Uses)
     assert rows["dhry"].status == "blocked" and "license server down" in rows["dhry"].reason
     assert ns.calls["elf"] == 2                     # independent work continued
+    assert len(list((tmp_path / ".crossflow/failed").iterdir())) == 1
+
+
+def test_a_rule_that_exits_fails_instead_of_hanging(proj, tmp_path):
+    flow, ns = proj
+
+    class Quits(Artifact):
+        x: int
+
+    @flow.rule(Quits)
+    def quits(c):
+        def run(out):
+            sys.exit(3)
+        return run
+    done = []
+    t = threading.Thread(target=lambda: done.append(flow.sweep(Quits, {})), daemon=True)
+    t.start()
+    t.join(10)
+    assert done, "the request hung"
+    ((_, r),) = done[0]
+    assert r.status == "failed" and "SystemExit: 3" in r.reason
     assert len(list((tmp_path / ".crossflow/failed").iterdir())) == 1
 
 
