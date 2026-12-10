@@ -180,7 +180,8 @@ cycles  c787eb57185b  stale -> build  cpu=big sw.bench=hello
 `show` shortens long values (a list of hundreds of files, say) and only counts the input files
 when there are many. It says which, and how to see one in full: `--part fields.files`,
 `--part reads.cpu.top`, `--part files` (each file's hash, then its name), or `-v` for all of
-it. `--json` gives the same as JSON. `xflow ls --stored` lists what the store holds, by
+it. `--json` gives the same as JSON, and `--explorer` opens the artifact's store folder in your
+file manager (Finder, Explorer, or the desktop's default). `xflow ls --stored` lists what the store holds, by
 kind: each artifact's point, whether it is fresh or stale, and when it was built (add kinds,
 or `--status stale`, to narrow it). On a terminal, output is coloured: labels bold, main
 values highlighted, the rest dim. `XFLOW_HEADERS=magenta|underline|bar|caps` picks how section
@@ -271,7 +272,7 @@ xflow show cycles sw.bench=coremark
 
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
-xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
+xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree;
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one point

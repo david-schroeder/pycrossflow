@@ -328,6 +328,15 @@ earlier number is given.
     - **Columns:** one table per kind, whose columns are the keys set in any of its points
       (`–` for a default), then status, build time and id. Rows sort by point, numbers as
       numbers.
+83. **`show --explorer` opens the store folder,** because that's where a build's reports, logs
+    and outputs live, and its path is two hashes long.
+    - **Which entry:** the fresh entry, else the latest built, so a stale artifact still shows
+      its last results; it says which.
+    - **Opener:** each platform's own: `open` on macOS, `os.startfile` on Windows, and on
+      Linux `xdg-open`, `gio open` or `wslview`. It starts detached and isn't waited for.
+    - **Over SSH:** with no display, it is an error that gives the path, not a silent no-op.
+    - **Sweeps:** at most 5 windows. A sweep beyond that is an error, since a hundred windows
+      is never what you meant.
 
 ## Proposed
 

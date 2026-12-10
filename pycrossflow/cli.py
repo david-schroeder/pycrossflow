@@ -6,6 +6,8 @@ import contextlib
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
 import time
 import typing
@@ -240,13 +242,67 @@ def _assign(recipe: dict[str, Any]) -> str:
     return " ".join(shlex.quote(one(k, v)) for k, v in recipe.items())
 
 
+EXPLORER_MAX = 5   # windows `show --explorer` opens at once
+
+
+def open_folder(path: Path) -> None:
+    """Open `path` in the system's file manager (Finder, Explorer, or the desktop's default via
+    xdg-open), without waiting for it. Raises FlowError when there is no way to."""
+    if sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
+        return
+    if sys.platform == "darwin":
+        cmd = ["open", str(path)]
+    else:
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or "microsoft" in os.uname().release.lower()):
+            raise FlowError("no graphical session to open a file explorer in (no DISPLAY or WAYLAND_DISPLAY)")
+        opener = next((c for c in (["xdg-open"], ["gio", "open"], ["wslview"]) if shutil.which(c[0])), None)
+        if opener is None:
+            raise FlowError("no program to open folders with: install xdg-utils (xdg-open)")
+        cmd = [*opener, str(path)]
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def _explore(flow: Flow, kind: Any, rows: list) -> int:
+    """`show --explorer`: open each point's store folder in the file explorer. The fresh entry if
+    there is one, else the latest built (a stale artifact's); unbuilt ones are an error."""
+    store, found, errors = Store(flow.root), [], []
+    for p, n, r in rows:
+        what = f"{kind._xf_kind} {_point(p.recipe())}"
+        if n is None:
+            errors.append(f"{what}: {r.status}: {r.reason}")
+            continue
+        fp = n.fp if n.fp in store.complete(n.id) else store.latest(n.id)
+        if fp is None:
+            errors.append(f"{what}: not built yet; build it with: " + f"xflow get {kind._xf_kind} {_assign(p.recipe())}".rstrip())
+        else:
+            found.append((what, store.dir / n.id / fp, fp == n.fp))
+    if len(found) > EXPLORER_MAX:
+        raise FlowError(f"{len(found)} artifacts at these points; --explorer opens at most {EXPLORER_MAX}: narrow the point")
+    for what, path, fresh in found:
+        try:
+            open_folder(path)
+            print(f"opened {term.style(_rel(path), 'value')}  {term.style(what if fresh else what + ' (stale: its latest build)', 'dim')}")
+        except FlowError as e:
+            errors.append(f"{e}; the folder is {_rel(path)}")
+    for e in errors:
+        print(f"error: {e}", file=sys.stderr)
+    return 1 if errors else 0
+
+
 def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow show`: id, fp, status, reads, input files, fields and dep tree, without building.
-    Long values are shortened unless -v; --part prints one part (or one value) in full."""
+    Long values are shortened unless -v; --part prints one part (or one value) in full;
+    --explorer opens the artifact's store folder in the system's file explorer."""
     kind = flow.kind(a.kind)
     points, _ = flow.expand(parse_assignments(flow.schema(), a.assign))
     with _results_only_on_stdout():
         rows = Engine(flow, dry=True).run(kind, points)
+    if getattr(a, "explorer", False):
+        if getattr(a, "part", None) or getattr(a, "json", False):
+            raise FlowError("--explorer opens a folder; leave out --part and --json")
+        return _explore(flow, kind, rows)
     infos = [_show_info(p, n, r) for p, n, r in rows]
     parts = getattr(a, "part", None) or []
     if getattr(a, "json", False):
@@ -465,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
     sh.add_argument("--part", action="append", metavar="PART",
                     help="print one part in full: reads, files, fields, deps, ..., or reads.KEY, fields.NAME (repeatable)")
     sh.add_argument("--json", action="store_true", help="print it (or the parts) as JSON")
+    sh.add_argument("--explorer", action="store_true",
+                    help="open the artifact's store folder in the system's file explorer (fresh entry, else latest)")
     g = sub.choices["get"]
     g.add_argument("--link", metavar="DIR", help="symlink results to DIR/<k=v,...>")
     g.add_argument("--json", action="store_true", help="print results as JSON")

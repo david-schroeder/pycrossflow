@@ -350,3 +350,50 @@ def test_ls_stored_lists_artifacts_by_kind_fresh_or_stale(example, capsys):
     assert main(["ls", "--stored", "cylces"]) == 2 and "did you mean 'cycles'" in capsys.readouterr().err
     assert main(["ls", "--stored", "old_kind"]) == 0                          # a kind only the store has
     assert capsys.readouterr().out.startswith("old_kind  1 stored: 1 orphan")
+
+
+def test_show_explorer_opens_the_store_folder(example, capsys, monkeypatch):
+    import pycrossflow.cli as cli
+    d, calls, log = example
+    opened = []
+    monkeypatch.setattr(cli, "open_folder", lambda path: opened.append(path))
+    assert main(["show", "cycles", "sw.bench=coremark", "--explorer"]) == 1
+    assert "not built yet; build it with: xflow get cycles sw.bench=coremark" in capsys.readouterr().err and not opened
+    main(["get", "cycles", "sw.bench=coremark,median"])
+    capsys.readouterr()
+    assert main(["show", "cycles", "sw.bench=coremark", "--explorer"]) == 0
+    (path,) = opened
+    assert path.parent.parent.name == "store" and (path / "result.json").exists()
+    assert "opened .crossflow/store/" in capsys.readouterr().out
+    (d / "sw/bench/median.c").write_text("// edited\n")             # stale: its latest build opens
+    assert main(["show", "cycles", "sw.bench=median", "--explorer"]) == 0
+    assert opened[-1].name == (opened[-1].parent / "latest").read_text() and "stale" in capsys.readouterr().out
+    assert main(["show", "cycles", "sw.bench=*", "--explorer"]) == 1      # dhrystone isn't built
+    assert len(opened) == 4 and "dhrystone: not built yet" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "EXPLORER_MAX", 1)
+    assert main(["show", "cycles", "sw.bench=coremark,median", "--explorer"]) == 2
+    assert "opens at most 1: narrow the point" in capsys.readouterr().err
+    assert main(["show", "cycles", "--explorer", "--json"]) == 2
+
+
+def test_open_folder_uses_the_platform_opener(tmp_path, monkeypatch):
+    import pycrossflow.cli as cli
+    from pycrossflow import FlowError
+    ran = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, **kw: ran.append((cmd, kw["start_new_session"])))
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    cli.open_folder(tmp_path)
+    assert ran[-1] == (["open", str(tmp_path)], True)                    # detached, not waited for
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(cli.shutil, "which", lambda c: f"/usr/bin/{c}" if c in ("gio", "xdg-open") else None)
+    cli.open_folder(tmp_path)
+    assert ran[-1][0] == ["xdg-open", str(tmp_path)]
+    monkeypatch.setattr(cli.shutil, "which", lambda c: None)
+    with pytest.raises(FlowError, match="install xdg-utils"):
+        cli.open_folder(tmp_path)
+    monkeypatch.delenv("DISPLAY")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(cli.os, "uname", lambda: type("U", (), {"release": "6.1-generic"})())
+    with pytest.raises(FlowError, match="no graphical session"):
+        cli.open_folder(tmp_path)

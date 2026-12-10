@@ -282,7 +282,7 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 ### 8.2 CLI
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
-xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json]
+xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
@@ -293,6 +293,7 @@ Output is meant for reading:
 - Listings are tables whose columns line up. On a terminal too narrow for them, the last column (free text) is cut first, then the widest others, marked `…`. Output that isn't to a terminal is never cut.
 - On a terminal, output is styled: section headers, labels (bold), main values (highlight colour), the rest dim, statuses by tone. `NO_COLOR` turns that off and `FORCE_COLOR` forces it. `XFLOW_HEADERS=magenta|underline|bar|caps` picks the section header style (default: `magenta`).
 - `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
+- `show --explorer` opens each point's store folder in the system's file explorer: the fresh entry, else the latest built. That's at most 5 windows, so a bigger sweep must be narrowed. Unbuilt points, and sessions without a display, are errors that give the command to build, or the folder's path.
 - `ls --stored` lists every stored artifact (the latest entry of each id) by kind: its point, status and build time. Statuses come from a dry plan of the stored points, so nothing is built. An entry the flow no longer produces at its point (its kind, keys or rule changed) is `orphan`, with the reason. `KIND ...` and `--status` narrow the list, and `--json` gives it as JSON.
 - `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
