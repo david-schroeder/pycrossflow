@@ -392,3 +392,24 @@ def test_jobs_carry_structured_results(app):
     res = job.json()["result"]
     assert res["type"] == "do" and [d["kind"] for d in res["deps"]] == ["elf"] and res["work"]
     json.dumps([j.json() for j in app.jobs], default=str)       # all of it goes out as JSON
+
+
+def test_outdated_builds_and_rebuild(app):
+    assert wait(app, app.command("get elf sw.bench=median")["job"]).status == "done"
+    src = Path("crossflow.py").read_text()
+    src = src.replace("    isa, flags, bench = sw.isa, sw.flags, sw.bench\n",
+                      "    isa, flags, bench = sw.isa, sw.flags, sw.bench\n    unused = 0\n", 1)
+    src = src.replace("class Elf(Artifact):\n    elf: Path\n", "class Elf(Artifact):\n    elf: Path\n    size: int\n", 1)
+    Path("crossflow.py").write_text(src.replace('return Elf(elf=out / "prog.elf")', 'return Elf(elf=out / "prog.elf", size=1)', 1))
+    app.reload()
+    (elf,) = by_kind(app.state(), "elf")
+    assert elf["status"] == "outdated"
+    d = app.node(elf["id"])
+    assert d["absent"] == ["size"] and "size" not in d["fields"]
+
+    job = wait(app, app.command("get elf sw.bench=median")["job"])    # reused, with the warning
+    assert job.status == "done" and "outdated" in job.output and by_kind(app.state(), "elf")[0]["status"] == "outdated"
+    assert app.parse("get elf --rebuild sw.bench=median").assign == ["sw.bench=median"]
+    job = wait(app, app.command("get elf sw.bench=median --rebuild=elf")["job"])
+    assert job.status == "done" and by_kind(app.state(), "elf")[0]["status"] == "fresh"
+    assert app.node(elf["id"])["absent"] == []
