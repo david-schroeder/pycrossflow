@@ -6,7 +6,8 @@ export type Tone = 'ok' | 'warn' | 'bad' | 'run' | 'none' | 'mute'
 export const STATUS: Record<Status, { tone: Tone; open: boolean; hint: string }> = {
   fresh: { tone: 'ok', open: false, hint: 'stored and up to date' },
   built: { tone: 'ok', open: false, hint: 'built by a job from this page' },
-  stale: { tone: 'warn', open: false, hint: 'inputs or code changed since it was built' },
+  outdated: { tone: 'warn', open: false, hint: 'its rule\'s code changed since it was built; reused until --rebuild' },
+  stale: { tone: 'warn', open: false, hint: 'its inputs changed since it was built' },
   missing: { tone: 'none', open: true, hint: 'not built yet' },
   queued: { tone: 'run', open: true, hint: 'waiting for its dependencies or resources' },
   running: { tone: 'run', open: false, hint: 'being built' },
@@ -19,7 +20,7 @@ export const STATUS: Record<Status, { tone: Tone; open: boolean; hint: string }>
 }
 
 export const STATUS_ORDER: Status[] = [
-  'running', 'queued', 'failed', 'blocked', 'stale', 'missing', 'pending', 'fresh', 'built', 'checking', 'infeasible', 'orphan',
+  'running', 'queued', 'failed', 'blocked', 'stale', 'outdated', 'missing', 'pending', 'fresh', 'built', 'checking', 'infeasible', 'orphan',
 ]
 
 export function fmtValue(v: unknown): string {

@@ -3,7 +3,7 @@
 // (demo.json) and refuses commands.
 
 export type Status =
-  | 'fresh' | 'built' | 'stale' | 'missing' | 'queued' | 'running'
+  | 'fresh' | 'built' | 'outdated' | 'stale' | 'missing' | 'queued' | 'running'
   | 'failed' | 'blocked' | 'infeasible' | 'pending' | 'orphan' | 'checking'
 
 export interface GNode {
@@ -33,7 +33,7 @@ export interface ResultRow {
   point: Record<string, unknown>
   id: string | null          // its node, if it has one at this point
   kind: string
-  status: string             // built, fresh, reused, failed, blocked, infeasible, n/a; show: fresh, stale, missing
+  status: string             // built, fresh, reused, failed, blocked, infeasible, n/a; show: fresh, outdated, stale, missing
   reason: string
   action?: string | null     // show: use, reuse or build
   fp?: string | null
@@ -120,6 +120,7 @@ export interface NodeDetail {
   deps: { id: string; kind: string }[]
   built: { start?: number; seconds?: number; host?: string }
   fields: Record<string, unknown> | null
+  absent?: string[]  // fields this build lacks: made by older rule code
   paths?: string[]   // the field values that are paths
   infeasible: string | null
   log: boolean

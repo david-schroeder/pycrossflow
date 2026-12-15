@@ -25,7 +25,7 @@ export function Composer(p: Props) {
   const [literal] = useState<Set<string>>(() => new Set(
     Object.entries(p.prefill.point ?? {}).filter(([, x]) => typeof x === 'string' && /[,*]/.test(x)).map(([k]) => k)))
   const [stale, setStale] = useState('auto')
-  const [force, setForce] = useState('')
+  const [rebuild, setRebuild] = useState('')
   const [busy, setBusy] = useState(false)
   const first = useRef<HTMLSelectElement>(null)
   useEffect(() => first.current?.focus(), [])
@@ -38,7 +38,7 @@ export function Composer(p: Props) {
 
   const assign = useMemo(() => Object.entries(values).filter(([, v]) => v.trim() !== '').map(([k, v]) =>
     literal.has(k) && v !== '*' ? `${k}:=${JSON.stringify(v)}` : `${k}=${v.trim()}`), [values, literal])
-  const flags = mode === 'get' ? [...(stale !== 'auto' ? ['--stale', stale] : []), ...(force ? ['--force', force] : [])] : []
+  const flags = mode === 'get' ? [...(stale !== 'auto' ? ['--stale', stale] : []), ...(rebuild.trim() === '*' ? ['--rebuild'] : rebuild.trim() ? [`--rebuild=${rebuild.trim()}`] : [])] : []
   const line = target ? commandFor(mode, target, assign, flags) : ''
 
   const run = async (dry: boolean) => {
@@ -156,8 +156,9 @@ export function Composer(p: Props) {
                   </select>
                 </label>
                 <label class="field small">
-                  <span>force kinds</span>
-                  <input id="composer-force" value={force} placeholder="e.g. syn,pnr" onInput={(e) => setForce((e.target as HTMLInputElement).value)} />
+                  <span>rebuild kinds</span>
+                  <input id="composer-rebuild" value={rebuild} placeholder="e.g. syn,pnr; * renews all" title="These kinds are rebuilt even when fresh. * renews everything outdated or stale."
+                    onInput={(e) => setRebuild((e.target as HTMLInputElement).value)} />
                 </label>
               </div>
             </>

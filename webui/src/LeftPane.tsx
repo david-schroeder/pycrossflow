@@ -66,7 +66,7 @@ function Details(p: Props & { node: GNode }) {
   const d = p.detail?.id === n.id ? p.detail : null
   const s = STATUS[n.status]
   const assign = assignments(n.point)
-  const build = commandFor('get', n.kind, assign, n.status === 'fresh' || n.status === 'stale' ? ['--force', n.kind] : [])
+  const build = commandFor('get', n.kind, assign, ['fresh', 'outdated', 'stale'].includes(n.status) ? [`--rebuild=${n.kind}`] : [])
   const root = p.state.project.root
   return (
     <div class="details" data-testid="details">
@@ -84,7 +84,8 @@ function Details(p: Props & { node: GNode }) {
       <code class="cmd" title="The equivalent command">xflow {build}</code>
 
       <Section title="Point" rows={Object.entries(n.point).map(([k, v]) => [k, fmtValue(v)])} empty="defaults only" />
-      {d?.fields && <Section title="Fields" rows={Object.entries(d.fields).map(([k, v]) => [k, <Value v={v} paths={d.paths} root={root} />])} />}
+      {d?.fields && <Section title="Fields" rows={[...Object.entries(d.fields).map(([k, v]) => [k, <Value v={v} paths={d.paths} root={root} />]),
+        ...(d.absent ?? []).map((k) => [k, <span class="muted" title="Made by older rule code. Rebuild renews it.">not in this build</span>])]} />}
       {d?.infeasible && <Section title="Infeasible" rows={[['reason', d.infeasible]]} />}
       {d && <Section title="Config reads" rows={Object.entries(d.reads).map(([k, v]) => [k, fmtValue(v)])} empty="reads nothing" />}
       {d && Object.keys(d.files).length > 0 && <Section title="Files" rows={Object.entries(d.files).map(([k, v]) => [<PathLink path={k} />, v.slice(0, 10)])} />}
