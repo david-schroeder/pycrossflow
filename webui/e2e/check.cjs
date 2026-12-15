@@ -23,7 +23,7 @@ function check(ok, what) {
 function project() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xflow-e2e-'))
   const proj = path.join(dir, 'cpu_sweep')
-  fs.cpSync(path.join(REPO, 'examples/cpu_sweep'), proj, { recursive: true, filter: (s) => !/\.crossflow|results|__pycache__/.test(s) })
+  fs.cpSync(path.join(REPO, 'examples/cpu_sweep'), proj, { recursive: true, filter: (s) => !/\.crossflow|\/build(\/|$)|results|__pycache__/.test(s) })
   fs.appendFileSync(path.join(proj, 'crossflow.py'), `
 
 @flow.action
