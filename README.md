@@ -13,7 +13,7 @@ and target.
 - Python ≥ 3.11, standard library only. The core is about 2000 lines.
 - Everything is declared in Python classes, with types. Typos fail before anything runs.
 - Identity follows reads, so caching is exact. Rerunning expensive steps is a policy you
-  control (`sticky`, `--stale`, `--force`).
+  control (`sticky`, `--stale`, `--rebuild`).
 - "Not applicable" and "infeasible" are results, not crashes, so sweeps over sparse spaces just work.
 
 The full specification is in [SPEC.md](SPEC.md). Judgment calls are recorded in
@@ -194,10 +194,27 @@ An artifact has two hashes:
 - **fp** is what it was *built from*: the id, the rule's code, the contents of its files and
   the fps of its deps.
 
-When a source file or the rule code changes, the id stays the same and the entry becomes
-**stale**. Stale entries are rebuilt by default. For long steps, mark the rule `sticky=True`:
-its stale entries are then reused with a warning until you pass `--stale=rebuild` or
-`--force KIND`. `--stale=reuse` reuses every stale entry.
+When a source file or a dep changes, the id stays the same and the entry becomes **stale**.
+Stale entries are rebuilt by default. For long steps, mark the rule `sticky=True`: its stale
+entries are then reused with a warning until you pass `--rebuild` or `--stale=rebuild`.
+`--stale=reuse` reuses every stale entry.
+
+When only the rule's code changed (its inputs are the same), the entry is **outdated**. It is
+reused with a warning, so adding a report or tidying a rule doesn't rerun a long step.
+`--rebuild` renews everything outdated or stale; `--rebuild KIND,...` rebuilds those kinds
+even when fresh. When a change makes old results wrong, bump the rule's `version=`: that is a
+new id, so old entries don't count. Docstrings, comments and formatting are not code here.
+
+A field added to a kind is absent from builds made before it. Old builds stay usable; a rule
+that reads the missing field fails with a message naming the builds to renew:
+
+```text
+FAILED cycles(sw.bench=median): elf.size: this elf build (3f2a…, built 2026-12-14) has no field 'size'; ...
+  inputs built by older code, lacking fields elf.size:
+    xflow get elf sw.bench=median --rebuild elf
+  or renew everything outdated:
+    xflow get cycles sw.bench=median --rebuild
+```
 
 ### 5. Use it from Python (30 s)
 
@@ -212,7 +229,8 @@ for point, r in flow.sweep(Cycles, {"sw.bench": "*", "cpu.icache": [1024, 8192]}
 nodes = flow.plan(Cycles)                       # dry run: nodes with .status and .action
 ```
 
-`get`, `sweep` and `plan` take the CLI options as keyword arguments: `stale=`, `force=`, `jobs=`.
+`get`, `sweep` and `plan` take the CLI options as keyword arguments: `stale=`, `force=` (kinds to rebuild), `renew=True` (like a bare `--rebuild`),
+`jobs=`.
 
 That's the core. The patterns below are all built from rules and points.
 
@@ -250,7 +268,7 @@ That's the core. The patterns below are all built from rules and points.
 - **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
   `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
   goes to the job's `crossflow.log`. List helpers and tool wrappers a rule calls in
-  `uses=[...]`, so editing them makes the rule stale.
+  `uses=[...]`, so editing them makes the rule's builds outdated.
 - **Several modules.** A project can be a package: `crossflow/__init__.py` declares the
   parameter space and kinds, and modules beside it hold the rules and actions by area. They
   are imported automatically. Rules are named after their function, so moving one between
@@ -271,13 +289,13 @@ xflow show cycles sw.bench=coremark
 ## Reference
 
 ```
-xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
+xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree;
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
-xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # one point
+xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
-xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh or stale
+xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
 ```
 
@@ -314,6 +332,22 @@ failed/<kind>-<id>-<ts>/
 ```
 
 Builds happen in place, because EDA tools embed absolute paths in their outputs.
+
+## Upgrading from 0.4
+
+0.5 tells code changes apart from input changes. Nothing needs doing, but expect:
+
+- **Outdated, not stale.** An entry whose rule code changed but whose inputs didn't is now
+  *outdated* and reused, with one warning per command. Before, it was rebuilt. `--rebuild`
+  renews such entries; bump `version=` on a rule whose old results are wrong.
+- **Docstrings no longer count as code.** Rules with docstrings show as outdated once after
+  upgrading. They are reused, so nothing reruns.
+- **`--force KIND` is now `--rebuild KIND`.** `--force` still works. A bare `--rebuild`
+  renews everything that isn't fresh, sticky rules included. Put it after the kind and
+  assignments, or write `--rebuild=KIND`, so it doesn't swallow the kind.
+- **New fields are absent from old builds.** No default is needed; a rule that reads one
+  fails and says what to rebuild. `getattr(a, "f", None)` works for optional reads.
+  `MissingField` is a `FlowError` and an `AttributeError`.
 
 ## Upgrading from 0.3
 

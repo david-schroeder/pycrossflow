@@ -397,3 +397,44 @@ def test_open_folder_uses_the_platform_opener(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.os, "uname", lambda: type("U", (), {"release": "6.1-generic"})())
     with pytest.raises(FlowError, match="no graphical session"):
         cli.open_folder(tmp_path)
+
+
+def test_outdated_builds_reused_and_renewed(example, capsys):
+    d, calls, log = example
+    main(["get", "cycles", "sw.bench=coremark"])
+    main(["get", "elf", "sw.bench=median"])      # an elf with no cycles built from it yet
+    src = (d / "crossflow.py").read_text()
+    (d / "crossflow.py").write_text(src.replace("    isa, flags, bench = sw.isa, sw.flags, sw.bench\n",
+                                                "    isa, flags, bench = sw.isa, sw.flags, sw.bench\n    unused = 0\n", 1))
+    capsys.readouterr()
+    assert main(["get", "cycles", "sw.bench=coremark", "--dry"]) == 0
+    assert re.search(r"elf\s+\S+\s+outdated -> reuse", capsys.readouterr().out)
+    gcc = calls("gcc")
+    assert main(["get", "cycles", "sw.bench=coremark"]) == 0
+    out, err = capsys.readouterr()
+    assert calls("gcc") == gcc and "1 outdated" in err and "reused 1 outdated build (elf " in err
+    assert main(["ls", "--stored", "elf", "--status", "outdated"]) == 0
+    assert capsys.readouterr().out.startswith("elf  2 stored: 2 outdated")
+    assert main(["get", "cycles", "--rebuild", "sw.bench=coremark"]) == 0   # an assignment, not a kind
+    out, err = capsys.readouterr()
+    assert calls("gcc") == gcc + 1 and "summary: 2 built" in err             # elf, then cycles from it
+    assert main(["get", "cycles", "sw.bench=coremark", "--rebuild", "elf"]) == 0   # a kind: even when fresh
+    assert calls("gcc") == gcc + 2
+    assert main(["get", "cycles", "sw.bench=coremark", "--force", "elf"]) == 0     # before 0.5, still works
+    assert calls("gcc") == gcc + 3
+
+    # Elf gains a field: the stored elf lacks it; show says so, a dependent reading it fails loudly
+    src = (d / "crossflow.py").read_text()
+    src = src.replace("class Elf(Artifact):\n    elf: Path\n", "class Elf(Artifact):\n    elf: Path\n    size: int\n", 1)
+    src = src.replace('return Elf(elf=out / "prog.elf")', 'return Elf(elf=out / "prog.elf", size=1)', 1)
+    src = src.replace("log = sh(sim.command(elf.elf), capture=True)", "log = sh(sim.command(elf.elf), capture=True) + str(elf.size)", 1)
+    (d / "crossflow.py").write_text(src)
+    capsys.readouterr()
+    assert main(["show", "elf", "sw.bench=coremark"]) == 0
+    assert re.search(r"size\s+not in this build", capsys.readouterr().out)
+    assert main(["get", "cycles", "sw.bench=coremark"]) == 0      # cycles is outdated too: reused, not run
+    assert main(["get", "cycles", "sw.bench=median"]) == 1        # it runs, and its elf lacks size
+    err = capsys.readouterr().err
+    assert "elf.size: this elf build" in err and "xflow get elf sw.bench=median --rebuild elf" in err
+    assert "xflow get cycles sw.bench=median --rebuild" in err
+    assert main(["get", "cycles", "sw.bench=median", "--rebuild"]) == 0

@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import json
 import re
+import shlex
 import sys
 import threading
 import types
@@ -14,7 +15,7 @@ from pathlib import Path, PurePath
 from typing import Any, Callable, TypeVar, overload
 
 T = TypeVar("T")
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SCALARS = (str, int, float, bool)
 RESERVED_FIELDS = ("implies", "variant")
 
@@ -61,6 +62,17 @@ def canon(obj: Any) -> str:
 def H(*parts: Any) -> str:
     """SHA-256 of the canonical JSON of `parts`, hex truncated to 20 characters."""
     return hashlib.sha256(canon(list(parts)).encode()).hexdigest()[:20]
+
+
+def assignments(recipe: dict[str, Any]) -> str:
+    """Command-line assignments (`key=v` or `key:=JSON`, shell-quoted) that give the point `recipe`."""
+    def one(k: str, v: Any) -> str:
+        if isinstance(v, str) and v and not set(v) & set(",*"):
+            return f"{k}={v}"
+        if isinstance(v, (bool, int, float)):   # parsed by the key's declared type
+            return f"{k}={json.dumps(v)}"
+        return f"{k}:={json.dumps(v)}"
+    return " ".join(shlex.quote(one(k, v)) for k, v in recipe.items())
 
 
 def suggest(word: str, choices: Any) -> str:

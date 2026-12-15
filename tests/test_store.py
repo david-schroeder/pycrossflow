@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+import pycrossflow
+
 from pycrossflow import Artifact, Flow, Infeasible, Outcome
 from pycrossflow.store import Store
 from conftest import make_project
@@ -185,15 +187,20 @@ def test_crash_debris_removed_before_rebuild(proj):
     assert not (d / "junk.o").exists() and (d / "result.json").exists() and e.out == d
 
 
-def test_stored_result_not_matching_kind_is_missing(proj):
+def test_stored_result_of_another_kind_is_missing_and_odd_fields_are_absent(proj):
     flow, ns = proj
     e = flow.get(ns.Elf)
     rj = e.out / "result.json"
-    rj.write_text(json.dumps({"kind": "elf", "fields": {"elf": "out:prog.elf", "size": 3}}))
+    rj.write_text(json.dumps({"kind": "netlist", "fields": {"elf": "out:prog.elf"}}))
     n = node_of(flow, ns.Elf)
-    assert n.status == "missing" and n.action == "build"
+    assert n.status == "missing" and n.action == "build"                    # another kind's result
     flow.get(ns.Elf)
-    assert ns.calls["elf"] == 2 and json.loads(rj.read_text())["fields"] == {"elf": "out:prog.elf"}
+    assert ns.calls["elf"] == 2
+    rj.write_text(json.dumps({"kind": "elf", "fields": {"elf": "out:prog.elf", "size": 3}}))
+    assert flow.get(ns.Elf).elf.name == "prog.elf" and ns.calls["elf"] == 2  # a removed field: ignored
+    rj.write_text(json.dumps({"kind": "elf", "fields": {"elf": 42}}))
+    with pytest.raises(pycrossflow.MissingField, match="has no field 'elf'"):  # no longer its type: absent
+        flow.get(ns.Elf).elf
 
 
 def test_failed_build_moved_to_failed(proj, tmp_path):

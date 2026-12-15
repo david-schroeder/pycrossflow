@@ -14,9 +14,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .config import FlowError, H, Point, canon, say, suggest, warn
-from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, NotApplicable, Outcome, Pending,
-                    path_order)
+from .config import FlowError, H, Point, assignments, canon, say, suggest, warn
+from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, MissingField, NotApplicable, Outcome,
+                    Pending, missing_fields, path_order)
 from .store import Store
 
 _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
@@ -97,9 +97,11 @@ class Node:
         return f"{self.kind._xf_kind} {self.id[:12]}"
 
     def final(self) -> str:
-        """Status after execution: fresh, built, reused, or the outcome status."""
+        """Status after execution: fresh, built, reused (stale), outdated (reused), or the outcome's."""
         if isinstance(self.result, Outcome):
             return self.result.status
+        if self.action == "reuse" and self.status == "outdated":
+            return "outdated"
         return {"use": "fresh", "reuse": "reused", "build": "built"}.get(self.action or "", "?")
 
 
@@ -157,12 +159,14 @@ class _Entry:
 class Engine:
     """One invocation: plans requests, decides freshness bottom-up and builds what is needed."""
 
-    def __init__(self, flow: Any, *, stale: str = "auto", force: Iterable[Any] = (),
+    def __init__(self, flow: Any, *, stale: str = "auto", force: Iterable[Any] = (), renew: bool = False,
                  jobs: int | None = None, dry: bool = False):
         if stale not in ("auto", "reuse", "rebuild"):
             raise FlowError(f"stale policy must be auto, reuse or rebuild, got {stale!r}")
         self.flow, self.schema, self.root = flow, flow.schema(), Path(flow.root).resolve()
         self.stale, self.dry = stale, dry
+        self.renew = renew   # rebuild whatever isn't fresh: stale (sticky too) and outdated
+        self.told: set[str] = set()   # outdated reuses already warned about
         self.force = {flow.kind(k)._xf_kind for k in force}
         self.store = Store(self.root)
         self.executor = LocalExecutor({**flow.resources, **({"cpu": jobs} if jobs else {})})
@@ -337,7 +341,7 @@ class Engine:
         node.fp = hashlib.sha256(f"[{canon(node.id)},{canon(node.rule.code)},{files},{canon(deps)}]"
                                  .encode()).hexdigest()[:20]
         done = self.store.complete(node.id)
-        node.status = "fresh" if node.fp in done else "stale" if done else "missing"
+        node.status = "fresh" if node.fp in done else self._why_not_fresh(node) if done else "missing"
         forced = node.kind._xf_kind in self.force
         if node.status == "fresh" and not forced:
             r = self.store.load(node.kind, node.id, node.fp)
@@ -345,13 +349,16 @@ class Engine:
                 node.action, node.chosen_fp = "use", node.fp
                 return r
             node.status = "missing"  # stored result no longer matches its kind
-        if node.status == "stale" and not forced and (
-                self.stale == "reuse" or self.stale == "auto" and node.rule.sticky):
+        # outdated (only the rule's code changed): reused, with a warning at the end of the run;
+        # stale (its inputs changed): rebuilt, unless sticky or --stale=reuse
+        if not forced and not self.renew and (node.status == "outdated" or node.status == "stale" and (
+                self.stale == "reuse" or self.stale == "auto" and node.rule.sticky)):
             fp = self.store.latest(node.id)
             r = self.store.load(node.kind, node.id, fp) if fp else None
             if r is not None:
-                warn(f"reusing stale {node.name}{' (sticky)' if node.rule.sticky else ''}; "
-                     f"rebuild with --stale=rebuild or --force {node.kind._xf_kind}")
+                if node.status == "stale":
+                    warn(f"reusing stale {node.name}{' (sticky)' if node.rule.sticky else ''}; "
+                         f"rebuild with --rebuild {node.kind._xf_kind} (or --rebuild for everything)")
                 node.action, node.chosen_fp = "reuse", fp
                 return r
         node.action, node.chosen_fp = "build", node.fp
@@ -361,6 +368,26 @@ class Engine:
         fut.add_done_callback(lambda f: self._finish(node, f.result() if f.exception() is None else
                                                      Outcome("failed", f"{type(f.exception()).__name__}: {f.exception()}")))
         return None
+
+    def _rebuild_hint(self, node: Node) -> str:
+        """For a run that read a field an input's build lacks: every such input to rebuild, and
+        the command that renews all that's outdated."""
+        lacking = [d for d in node.deps if isinstance(d.result, Artifact) and missing_fields(d.result)]
+        cmd = lambda n: f"xflow get {n.kind._xf_kind} {assignments(n.point.recipe())}".rstrip()
+        return ("\n  inputs built by older code, lacking fields "
+                + ", ".join(f"{d.kind._xf_kind}.{f}" for d in lacking for f in missing_fields(d.result)) + ":"
+                + "".join(f"\n    {cmd(d)} --rebuild {d.kind._xf_kind}" for d in lacking)
+                + f"\n  or renew everything outdated:\n    {cmd(node)} --rebuild") if lacking else ""
+
+    def _why_not_fresh(self, node: Node) -> str:
+        """"outdated" if the latest build differs only in the rule's code (its files and deps are
+        the same), else "stale": its inputs changed."""
+        latest = self.store.latest(node.id)
+        m = self.store.meta(node.id, latest) if latest else None
+        if m and m.get("code") != node.rule.code and m.get("files") == node.file_hashes and \
+                {d["id"]: d["fp"] for d in m.get("deps", [])} == {d.id: d.chosen_fp for d in node.deps}:
+            return "outdated"
+        return "stale"
 
     def _build(self, node: Node) -> Artifact | Outcome:
         try:
@@ -387,8 +414,10 @@ class Engine:
                         f.write(traceback.format_exc())
                     tail = (out / "crossflow.log").read_text(errors="replace").splitlines()[-20:]
                     dest = self.store.fail(node, out)
-                    say(f"FAILED {node.name}: {e} (see {dest})" + "".join(f"\n  | {t}" for t in tail))
-                    return Outcome("failed", f"{type(e).__name__}: {e} (see {dest})")
+                    hint = self._rebuild_hint(node) if isinstance(e, MissingField) else ""
+                    msg = str(e).split(" Rebuild it: ")[0] if hint else str(e)   # the hint lists them all
+                    say(f"FAILED {node.name}: {msg}{hint}\n  (see {dest})" + "".join(f"\n  | {t}" for t in tail))
+                    return Outcome("failed", f"{type(e).__name__}: {msg}{hint} (see {dest})")
                 finally:
                     _log.reset(token)
                 self.store.commit(node, out, result, t0)
@@ -417,8 +446,19 @@ class Engine:
             planned = list(pool.map(request, points))
         for f in [self.ensure(n) for n in planned if isinstance(n, Node)]:
             f.result()
+        self._tell_outdated()
         return [(p, n, n.result) if isinstance(n, Node) else (p, None, n)
                 for p, n in zip(points, planned)]
+
+    def _tell_outdated(self) -> None:
+        """One warning for the outdated builds this invocation reused (and hadn't mentioned)."""
+        new = [n for n in list(self.nodes.values()) if n.final() == "outdated" and n.id not in self.told]
+        if new and not self.dry:
+            self.told |= {n.id for n in new}
+            names = ", ".join(n.name for n in new[:3]) + (", …" if len(new) > 3 else "")
+            warn(f"reused {len(new)} outdated build{'s' if len(new) > 1 else ''} ({names}): their rule's code "
+                 "changed since, so they may differ from what it makes now. --rebuild renews them "
+                 "(or bump the rule's version= when its results change)")
 
     def graph(self) -> list[Node]:
         """All planned nodes, dependencies first."""

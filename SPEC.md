@@ -155,7 +155,7 @@ def implement(c):
 | kind | the `Artifact` subclass produced (positional) |
 | when | applicability: a variant class (the rule applies when the selected variant of that class's group is that class or a subclass of it), a callable on an untracked config view, or a list of these that must all hold. Exceptions propagate |
 | version | bump to force a new identity, e.g. after changing a helper function |
-| sticky | stale entries are reused with a warning unless a rebuild is forced (§5.3) |
+| sticky | stale entries are reused with a warning unless a rebuild is asked for (§5.3) |
 | resources | demands for the scheduler; default `{"cpu": 1}` |
 | name | stable rule name; default: the function's `__qualname__` (not its module, so moving a rule between modules keeps its id) |
 | uses | functions, classes or modules the rule's run calls; their source joins the rule's code hash (§5.2) |
@@ -229,13 +229,14 @@ def program(c):
 `id = H(rule.name, kind, version, reads, globs, sorted dep ids)`, where `reads` is `{key: resolved value}` for every tracked field or property read. Two points that agree on everything a rule cares about, directly or through its deps, get the same id and are built once.
 
 ### 5.2 fp (what it was built from)
-`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting and decorators don't count. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`. Likewise an invocation reads each glob of `c.files()` once: the rules of a sweep share their source trees.
+`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting, docstrings and decorators don't count. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`. Likewise an invocation reads each glob of `c.files()` once: the rules of a sweep share their source trees.
 
 ### 5.3 Status and policy
 | status | condition |
 |---|---|
 | fresh | an entry with exactly this (id, fp) exists |
-| stale | entries for this id exist, but none with this fp |
+| outdated | the latest entry for this id has the same files and dep fps, and only the rule code hash differs |
+| stale | entries for this id exist, but none with this fp, and it isn't outdated |
 | missing | no entry for this id, or the stored result no longer matches its kind's fields |
 | n/a, infeasible, failed | per §4.6 |
 
@@ -244,7 +245,11 @@ Policy is set with `--stale=auto|reuse|rebuild`, default `auto`:
 - `reuse`: reuse the latest entry of every stale rule, with a warning.
 - `rebuild`: rebuild every stale entry, sticky or not.
 
-`--force KIND,...` rebuilds those kinds even when fresh. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
+Outdated entries are reused, whatever the stale policy; one warning per invocation lists them. Reusing one keeps its fp, so dependents stay fresh.
+
+`--rebuild` (no value) rebuilds everything that isn't fresh: outdated, and stale ones, sticky included. `--rebuild KIND,...` rebuilds those kinds even when fresh. `--force KIND,...` is a hidden alias of the latter. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
+
+Changing a kind's fields doesn't change ids. A stored result is loaded with the fields it has, if their types still match; other fields take the class default if there is one and are *absent* otherwise. Fields the class no longer declares are ignored. Reading an absent field raises `MissingField` (a `FlowError` and an `AttributeError`). When it fails a build, the message lists the outdated deps lacking fields and the commands to rebuild them.
 
 ### 5.4 Hashing
 Canonical JSON (sorted keys, compact separators, tuples as lists), hashed with SHA-256, hex truncated to 20 characters.
@@ -283,12 +288,12 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 
 ### 8.2 CLI
 ```
-xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--force K1,K2] [-j N] [--link DIR] [--json]
+xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree
-xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--force ...] [-j N]   # §4.8; one point
+xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
-xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh or stale
+xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow gc                         # mark-and-sweep (§6)
 ```
 Output is meant for reading:
@@ -297,6 +302,7 @@ Output is meant for reading:
 - `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
 - `show --explorer` opens each point's store folder in the system's file explorer: the fresh entry, else the latest built. That's at most 5 windows, so a bigger sweep must be narrowed. Unbuilt points, and sessions without a display, are errors that give the command to build, or the folder's path.
 - `ls --stored` lists every stored artifact (the latest entry of each id) by kind: its point, status and build time. Statuses come from a dry plan of the stored points, so nothing is built. An entry the flow no longer produces at its point (its kind, keys or rule changed) is `orphan`, with the reason. `KIND ...` and `--status` narrow the list, and `--json` gives it as JSON.
+- `show` lists a build's absent fields (§5.3) among its fields, marked as not in this build, and `--json` gives them as `absent`.
 - `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
 - `group=variant`: select a variant; `group=a,b` sweeps.
@@ -321,7 +327,7 @@ g = flow.plan(Cycles, {...})                  # dry run: nodes with statuses; g.
 flow.do("program", {"target": "arty_a7"})     # run an action (§4.8); dry=True returns its Plan
 d = flow.describe()                           # the whole flow as JSON-compatible data
 ```
-These methods take the same options as the CLI, as keyword arguments (`stale=`, `force=`, `jobs=`). `Outcome` has `.status` and `.reason`. `flow.plan()` returns a `Plan`: a list of nodes, dependencies first, with `.rows` giving every requested point's result or Outcome, including n/a and failure reasons.
+These methods take the same options as the CLI, as keyword arguments (`stale=`, `force=`, `renew=`, `jobs=`). `Outcome` has `.status` and `.reason`. `flow.plan()` returns a `Plan`: a list of nodes, dependencies first, with `.rows` giving every requested point's result or Outcome, including n/a and failure reasons.
 
 ### 8.4 Suggested layout
 ```
@@ -372,7 +378,7 @@ Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a propert
 | `requires={'syn': '.synthesize'}` | `c.need(Netlist)` |
 | `Result` object | `Artifact` subclass with declared fields |
 | `build/<block>/<task>/` | `build/store/<id>/<fp>/` |
-| explicit rebuild | `sticky=True` + `--force` |
+| explicit rebuild | `sticky=True` + `--rebuild KIND` |
 | task with GUI or hardware side effects (`program`, `sim_rtl_questa`) | action (§4.8): `xflow do program` |
 
 Rules are deliberately not methods of component classes. Keeping steps separate from components is what turns N components × M steps into N + M definitions.
@@ -598,11 +604,13 @@ Tests:
 - run returning the wrong type raises;
 - dependency cycle error.
 
-**M3 Store and freshness.** Layout, locks, completion marker, artifact (de)serialization including paths, fp, statuses, stale policy (sticky, `--force`), `latest`, infeasible caching, gc.
+**M3 Store and freshness.** Layout, locks, completion marker, artifact (de)serialization including paths, fp, statuses, stale policy (sticky, `--rebuild`), outdated entries, `latest`, infeasible caching, gc.
 Tests:
 - editing a source file → stale → rebuilt, but reused if sticky;
 - downstream fp stays consistent under sticky reuse;
-- `--force`;
+- `--rebuild KIND`, and a bare `--rebuild`;
+- a code-only change → outdated → reused, dependents stay fresh;
+- a field added to a kind is absent from old builds and fails loudly when read;
 - infeasible results are cached and not rerun;
 - crash debris is cleaned up;
 - a stored result that no longer matches its class counts as missing;

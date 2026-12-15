@@ -67,16 +67,38 @@ def nodes(flow, **spec):
     return {n.kind: n for n in flow.plan(B, spec)}
 
 
-def test_code_change_changes_fp_not_id(tmp_path):
+def v1_docstring():
+    def r(c):
+        """Docstrings don't change the code hash either."""
+        n = c["p.n"]
+        c.files("src/*.txt")
+        return lambda out: A(x=n)
+    return r
+
+
+def test_code_change_makes_builds_outdated_not_stale(tmp_path, capsys):
     f1 = flow_with(tmp_path, v1)
     f1.get(B)
     n1 = nodes(f1)
-    n1c = nodes(flow_with(tmp_path, v1_comment))
-    assert n1c[A].id == n1[A].id and n1c[A].fp == n1[A].fp and n1c[A].status == "fresh"
+    for same in (v1_comment, v1_docstring):
+        n = nodes(flow_with(tmp_path, same))
+        assert n[A].id == n1[A].id and n[A].fp == n1[A].fp and n[A].status == "fresh"
+    # the rule's code changed, its inputs didn't: outdated, reused as it is
     n2 = nodes(flow_with(tmp_path, v2))
-    assert n2[A].id == n1[A].id and n2[A].fp != n1[A].fp and n2[A].status == "stale"
-    assert n2[B].id == n1[B].id and n2[B].fp != n1[B].fp      # dep fp -> dependent fp, not id
-    assert flow_with(tmp_path, v2).get(B).y == 2
+    assert n2[A].id == n1[A].id and n2[A].fp != n1[A].fp
+    assert n2[A].status == "outdated" and n2[A].action == "reuse"
+    assert n2[B].status == "fresh" and n2[B].fp == n1[B].fp   # B was built from that A: no cascade
+    capsys.readouterr()
+    assert flow_with(tmp_path, v2).get(B).y == 1
+    assert "reused 1 outdated build (a " in capsys.readouterr().err
+    # renewing rebuilds it, and B follows, its input having changed
+    assert flow_with(tmp_path, v2).get(B, renew=True).y == 2
+    n3 = nodes(flow_with(tmp_path, v2))
+    assert n3[A].status == "fresh" and n3[B].status == "fresh"
+    # an input changed: stale, rebuilt as before
+    (tmp_path / "src/a.txt").write_text("v2")
+    n4 = nodes(flow_with(tmp_path, v2))
+    assert n4[A].status == "stale" and n4[A].action == "build"
 
 
 def test_file_content_changes_fp_glob_changes_id(tmp_path):
@@ -132,7 +154,7 @@ def test_failed_build_leaves_latest_alone(tmp_path):
                 raise RuntimeError("x")
             return run
         return r
-    (_, res), = flow_with(root, boom).sweep(A)
+    (_, res), = flow_with(root, boom).sweep(A, renew=True)   # only the code changed: renew to build
     assert res.status == "failed"
     assert (Store(root).dir / n.id / "latest").read_text() == latest
     assert flow_with(root, v1).get(A).x == 1
@@ -271,3 +293,63 @@ def test_meta_records_recipe_of_first_point(tmp_path):
     assert a.meta["point"] == {"p.n": 1} and a.meta["deps"] == []
     b = f.get(B, {"p.n": 1})
     assert b.meta["deps"] == [{"kind": "a", "id": a.meta["id"], "fp": a.meta["fp"]}]
+
+
+def test_new_fields_are_absent_from_outdated_builds_and_fail_loudly(tmp_path, capsys):
+    from pycrossflow import MissingField
+
+    def make(with_size, reader, size_default=False):
+        flow = Flow()
+        flow.root = tmp_path
+
+        class Lib(Artifact):
+            path: str
+        if with_size:
+            Lib.__annotations__["size"] = int
+            if size_default:
+                Lib.size = -1
+
+        class Use(Artifact):
+            got: str
+
+        if with_size:
+            @flow.rule(Lib, name="lib")
+            def lib(c):
+                return lambda out: Lib(path="p", size=3)
+        else:
+            @flow.rule(Lib, name="lib")
+            def lib(c):
+                return lambda out: Lib(path="p")
+
+        @flow.rule(Use, name="use", version=reader.__name__)
+        def use(c):
+            lib = c.need(Lib)
+            return lambda out: Use(got=reader(lib))
+        return flow, Use
+
+    def path(lib):
+        return lib.path
+
+    def size(lib):
+        return str(lib.size)
+
+    def size_or_none(lib):
+        return str(getattr(lib, "size", None))
+
+    flow, Use = make(False, path)
+    assert flow.get(Use).got == "p"
+    # Lib gains a field: its old build is outdated, reused, and lacks it
+    flow, Use = make(True, size)
+    (_, r), = flow.sweep(Use)
+    assert r.status == "failed" and "has no field 'size'" in r.reason
+    err = capsys.readouterr().err
+    assert "lib.size: this lib build" in err and "has no field 'size'" in err and err.split("(see ")[0].count("--rebuild lib") == 1
+    assert "inputs built by older code, lacking fields lib.size:\n    xflow get lib --rebuild lib" in err
+    assert "or renew everything outdated:\n    xflow get use --rebuild" in err
+    flow, Use = make(True, size_or_none)                    # a dependent that can do without it
+    assert flow.get(Use).got == "None"
+    flow, Use = make(True, size, size_default=True)         # a declared default fills in
+    assert flow.get(Use).got == "-1"
+    flow, Use = make(True, size)
+    assert flow.get(Use, renew=True).got == "3"             # renewed: the field is there
+    assert issubclass(MissingField, AttributeError)

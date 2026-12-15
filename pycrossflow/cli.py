@@ -15,10 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from . import term
-from .config import ConfigError, FlowError, Schema, is_container, strip_optional, suggest, tname
+from .config import ConfigError, FlowError, Schema, assignments, is_container, strip_optional, suggest, tname
 from .engine import Engine, Node
 from .flow import Flow, load
-from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
+from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields, missing_fields
 from .store import Store
 
 _CWD = os.getcwd()
@@ -104,6 +104,25 @@ def _table(rows: list[list[str]]) -> str:
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
 
 
+def rebuild_option(a: argparse.Namespace) -> argparse.Namespace:
+    """Tidy `--rebuild`: its list of kinds is optional, so argparse takes the assignment in
+    `--rebuild cpu=big` for one (kinds have no `=`); and `--force K` (before 0.5) means
+    `--rebuild K`."""
+    r = getattr(a, "rebuild", None)
+    if r and "=" in r:
+        a.assign.insert(0, r)
+        r = "*"
+    parts = [x for x in (r or "").split(",") + (getattr(a, "force", None) or "").split(",") if x]
+    a.rebuild = ",".join(dict.fromkeys(parts)) or None
+    return a
+
+
+def _policy(a: argparse.Namespace) -> dict[str, Any]:
+    """Engine options from --stale and --rebuild ("*": renew whatever isn't fresh; kinds: rebuild them)."""
+    parts = (getattr(a, "rebuild", None) or "").split(",")
+    return {"stale": a.stale, "force": [k for k in parts if k and k != "*"], "renew": "*" in parts}
+
+
 def _graph(eng: Engine) -> None:
     print(term.table([[(n.kind._xf_kind, "label"), (n.id[:12], "dim"), (_status(n, n.result, True), "status"),
                        (_point(n.point.recipe()), "dim")] for n in eng.graph()], header=["kind", "id", "status", "point"], indent=0))
@@ -117,7 +136,7 @@ def _point(recipe: dict[str, Any]) -> str:
 def _summary(eng: Engine) -> list[Node]:
     """Print the build summary to stderr; return the failed or blocked nodes."""
     counts = {s: sum(n.final() == s for n in eng.graph())
-              for s in ("built", "fresh", "reused", "infeasible", "failed", "blocked")}
+              for s in ("built", "fresh", "outdated", "reused", "infeasible", "failed", "blocked")}
     err = sys.stderr
     print(term.style("summary:", "label", err) + " " + ", ".join(
         f"{v} {term.style(k, term.TONES[k], err)}" for k, v in counts.items() if v or k == "built"), file=err)
@@ -131,8 +150,7 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow get`: build (or with --dry, plan) KIND at every requested point."""
     kind = flow.kind(a.kind)
     points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
-    force = [k for k in (a.force or "").split(",") if k]
-    eng = Engine(flow, stale=a.stale, force=force, jobs=a.jobs, dry=a.dry)
+    eng = Engine(flow, **_policy(a), jobs=a.jobs, dry=a.dry)
     with _results_only_on_stdout():
         rows = eng.run(kind, points)
     if a.dry:
@@ -168,7 +186,7 @@ def cmd_do(flow: Flow, a: argparse.Namespace) -> int:
     points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
     if len(points) != 1:
         raise FlowError(f"an action takes one point, got {len(points)} (swept: {', '.join(swept)})")
-    eng = Engine(flow, stale=a.stale, force=[k for k in (a.force or "").split(",") if k],
+    eng = Engine(flow, **_policy(a),
                  jobs=a.jobs, dry=a.dry)
     try:
         with _results_only_on_stdout():
@@ -210,6 +228,8 @@ def _show_info(p: Any, n: Node | None, r: Any) -> dict[str, Any]:
                 deps=[{"kind": d.kind._xf_kind, "id": d.id, "status": _status(d, d.result, True)} for d in n.deps])
     if isinstance(r, Artifact):
         info.update(path=r.out, fields=fields(r))
+        if missing_fields(r):   # an older build, made before these fields existed
+            info["absent"] = missing_fields(r)
     elif isinstance(r, Outcome):
         info["reason"] = r.reason
     return info
@@ -229,17 +249,6 @@ def _part(info: dict[str, Any], part: str) -> Any:
         have = list(v) if isinstance(v, dict) else []
         raise FlowError(f"no {section} {key!r}; {section}: {', '.join(have) or 'none'}{suggest(key, have)}")
     return v[key]
-
-
-def _assign(recipe: dict[str, Any]) -> str:
-    """Command-line assignments that give the point `recipe`."""
-    def one(k: str, v: Any) -> str:
-        if isinstance(v, str) and v and not set(v) & set(",*"):
-            return f"{k}={v}"
-        if isinstance(v, (bool, int, float)):   # parsed by the key's declared type
-            return f"{k}={json.dumps(v)}"
-        return f"{k}:={json.dumps(v)}"
-    return " ".join(shlex.quote(one(k, v)) for k, v in recipe.items())
 
 
 EXPLORER_MAX = 5   # windows `show --explorer` opens at once
@@ -275,7 +284,7 @@ def _explore(flow: Flow, kind: Any, rows: list) -> int:
             continue
         fp = n.fp if n.fp in store.complete(n.id) else store.latest(n.id)
         if fp is None:
-            errors.append(f"{what}: not built yet; build it with: " + f"xflow get {kind._xf_kind} {_assign(p.recipe())}".rstrip())
+            errors.append(f"{what}: not built yet; build it with: " + f"xflow get {kind._xf_kind} {assignments(p.recipe())}".rstrip())
         else:
             found.append((what, store.dir / n.id / fp, fp == n.fp))
     if len(found) > EXPLORER_MAX:
@@ -354,17 +363,19 @@ def cmd_show(flow: Flow, a: argparse.Namespace) -> int:
             short.append("files")
         if "fields" in info:
             print(term.head("  fields"))
-            print(term.table([[(k, "label"), (val(v, f"fields.{k}"), "value")] for k, v in info["fields"].items()], indent=4))
+            print(term.table([[(k, "label"), (val(v, f"fields.{k}"), "value")] for k, v in info["fields"].items()] +
+                             [[(k, "label"), ("not in this build (made by older rule code; --rebuild renews it)", "dim")]
+                              for k in info.get("absent", [])], indent=4))
         print(term.head("  deps") + ("" if n.deps else term.style("  none", "dim")))
         if n.deps:
             print(term.table(_tree(n, 0, []), indent=4))
         if short:
-            cmd = f"xflow show {kind._xf_kind} {_assign(info['point'])}".rstrip()
+            cmd = f"xflow show {kind._xf_kind} {assignments(info['point'])}".rstrip()
             print(term.style(f"  shortened: {', '.join(short)}. One in full: {cmd} --part {short[0]}; all: -v", "dim"))
     return 0
 
 
-STORED_STATUSES = ("fresh", "stale", "orphan", "n/a", "infeasible", "pending", "blocked", "failed")
+STORED_STATUSES = ("fresh", "outdated", "stale", "orphan", "n/a", "infeasible", "pending", "blocked", "failed")
 
 
 def _ls_stored(flow: Flow, a: argparse.Namespace) -> int:
@@ -514,7 +525,10 @@ def main(argv: list[str] | None = None) -> int:
     for g in (sub.choices["get"], sub.choices["do"]):
         g.add_argument("--dry", action="store_true", help="show the plan without building")
         g.add_argument("--stale", choices=("auto", "reuse", "rebuild"), default="auto")
-        g.add_argument("--force", metavar="K1,K2", help="rebuild these kinds even when fresh")
+        g.add_argument("--rebuild", nargs="?", const="*", metavar="K1,K2",
+                       help="renew what isn't fresh (outdated, and stale ones, sticky too); "
+                            "with kinds: rebuild those, even when fresh")
+        g.add_argument("--force", metavar="K1,K2", help=argparse.SUPPRESS)   # before 0.5: --rebuild K1,K2
         g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
     sh = sub.choices["show"]
     sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")
@@ -534,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--json", action="store_true", help="everything, as JSON")
     ls.add_argument("-v", "--verbose", action="store_true", help="show long values (domains, lists) in full")
     sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
-    a = ap.parse_args(argv)
+    a = rebuild_option(ap.parse_args(argv))
     global _CWD
     _CWD = os.getcwd()
     if getattr(a, "link", None):

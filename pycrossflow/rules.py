@@ -7,11 +7,12 @@ import inspect
 import json
 import marshal
 import textwrap
+import time
 import typing
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from .config import (Config, ConfigError, ConfigView, FlowError, Group, H, TrackedView,
+from .config import (Config, ConfigError, ConfigView, FlowError, Group, H, TrackedView, assignments,
                      snake, suggest, tname, type_allowed, type_check, warn)
 
 K = TypeVar("K", bound="Artifact")
@@ -114,6 +115,29 @@ class Artifact:
             self.__dict__[n] = v
         self.out: Path | None = None
 
+    @classmethod
+    def _stored(cls, values: dict[str, Any]) -> Artifact:
+        """An artifact from a stored build: fields it has are checked, declared defaults fill in,
+        and fields it lacks (it was built before they were added) are absent: reading one raises
+        MissingField. Values that no longer fit the field's type count as absent too."""
+        a = object.__new__(cls)
+        missing = set()
+        for n, tp in cls._fields().items():
+            if n in values and type_check(values[n], tp):
+                a.__dict__[n] = values[n]
+            elif n not in values and hasattr(cls, n):
+                a.__dict__[n] = copy.deepcopy(getattr(cls, n))
+            else:
+                missing.add(n)
+        a.out = None
+        a._xf_missing = frozenset(missing)
+        return a
+
+    def __getattr__(self, name: str) -> Any:   # only for what isn't there: an absent field
+        if name in self.__dict__.get("_xf_missing", ()):
+            raise MissingField(self, name)
+        raise AttributeError(f"{type(self).__name__} has no attribute {name!r}")
+
     @property
     def meta(self) -> dict[str, Any]:
         """The artifact's meta.json as a dict (empty before it is stored)."""
@@ -133,18 +157,43 @@ def path_order(p: Path) -> list[str]:
 
 
 def fields(a: Artifact) -> dict[str, Any]:
-    """An artifact's declared fields and their values."""
-    return {n: a.__dict__[n] for n in a._fields()}
+    """An artifact's declared fields and their values (those a stored build lacks left out)."""
+    return {n: a.__dict__[n] for n in a._fields() if n in a.__dict__}
+
+
+def missing_fields(a: Artifact) -> list[str]:
+    """The declared fields a stored build lacks, because it was built before they were added."""
+    return sorted(a.__dict__.get("_xf_missing", ()))
+
+
+class MissingField(FlowError, AttributeError):
+    """Reading a field an (outdated) stored build lacks. It is an AttributeError too, so
+    `getattr(dep, "field", None)` serves a dependent that can do without it."""
+
+    def __init__(self, a: Artifact, name: str):
+        m = a.meta
+        kind, point = type(a)._xf_kind, m.get("point", {})
+        built = time.strftime("%Y-%m-%d %H:%M", time.localtime(m["start"])) if m.get("start") else "earlier"
+        self.artifact, self.field = a, name
+        super().__init__(
+            f"{kind}.{name}: this {kind} build ({m.get('id', '?')[:12]}, built {built}) has no field {name!r}; "
+            f"it was built by older code of rule {m.get('rule', '?')}. Rebuild it: "
+            + f"xflow get {kind} {assignments(point)}".rstrip() + f" --rebuild {kind}")
 
 
 def code_hash(obj: Any) -> str:
-    """Hash of a function's, class's or module's source (comments, formatting and the
-    decorators of a function or class excluded)."""
+    """Hash of a function's, class's or module's source (comments, formatting, docstrings and
+    the decorators of a function or class excluded)."""
     try:
         tree: Any = ast.parse(textwrap.dedent(inspect.getsource(obj)))
         if not inspect.ismodule(obj):
             tree = tree.body[0]
             tree.decorator_list = []
+        for n in ast.walk(tree):   # docstrings don't count either
+            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body and \
+                    isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant) and \
+                    isinstance(n.body[0].value.value, str):
+                n.body = n.body[1:] or [ast.Pass()]
         return H(ast.dump(tree))
     except (OSError, TypeError, SyntaxError, IndexError):
         if not hasattr(obj, "__code__"):

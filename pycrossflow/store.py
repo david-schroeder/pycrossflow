@@ -83,7 +83,8 @@ class Store:
         return d
 
     def load(self, kind: type[Artifact], id: str, fp: str) -> Artifact | Outcome | None:
-        """The stored result of (id, fp); None if incomplete or no longer matching `kind`."""
+        """The stored result of (id, fp); None if incomplete or of another kind. A build that lacks
+        fields `kind` has gained since loads, with those fields absent (see Artifact._stored)."""
         d = self.dir / id / fp
         try:
             data = json.loads((d / "result.json").read_text())
@@ -91,12 +92,23 @@ class Store:
                 return Outcome("infeasible", data["__infeasible__"])
             if data["kind"] != kind._xf_kind:
                 return None
-            ftypes = kind._fields()
-            a = kind(**{k: self._dec(v, ftypes.get(k), d) for k, v in data["fields"].items()})
+            ftypes, values = kind._fields(), {}
+            for k, v in data["fields"].items():
+                if k in ftypes:   # fields removed since are ignored
+                    with contextlib.suppress(Exception):   # undecodable: absent
+                        values[k] = self._dec(v, ftypes[k], d)
+            a = kind._stored(values)   # fields added since are absent (or their default)
         except Exception:
             return None
         a.out = d
         return a
+
+    def meta(self, id: str, fp: str) -> dict[str, Any] | None:
+        """meta.json of the entry (id, fp), or None."""
+        try:
+            return json.loads((self.dir / id / fp / "meta.json").read_text())
+        except (OSError, ValueError):
+            return None
 
     def _enc(self, v: Any, out: Path) -> Any:
         if isinstance(v, PurePath):

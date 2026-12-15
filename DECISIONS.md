@@ -64,7 +64,8 @@ but weren't built are listed under [Proposed](#proposed).
 19. **Code hash.** It is the hash of `ast.dump` of the rule function with its decorators
     removed.
     - Comments and formatting don't make artifacts stale. Docstrings do, because they are
-      part of the AST.
+      part of the AST. (Since 0.5 they don't, and code changes make builds outdated, not
+      stale: 85.)
     - Changing `resources=` or `sticky=` doesn't make artifacts stale.
     - When the source is unavailable, the marshalled code object is hashed instead.
 20. **`version`** defaults to `0` and may be any JSON value.
@@ -349,6 +350,48 @@ earlier number is given.
       with `CROSSFLOW_STORE`. Fingerprints don't involve the folder, so a moved store stays
       fresh.
     - **Minor version (0.4):** the change needs users to act.
+85. **A code-only change makes a build *outdated*, which is reused (0.5).** Rules get
+    tweaked: a report added, a log line, a refactor. Rebuilding a synthesis run for that is
+    the wrong default, and `sticky` only helped rules marked in advance.
+    - **Detection:** the latest entry's `meta.json` has the same input file hashes and dep
+      fps as the current point, and only the code hash differs. Nothing is added to the fp
+      formula; a build made before 0.5 is judged the same way.
+    - **Reused like a fresh one,** for every rule, sticky or not, whatever `--stale` says:
+      its fp is the old one, so dependents stay fresh and nothing cascades. Rebuilding it
+      changes its fp, and dependents then see a changed input.
+    - **One warning per command,** naming the outdated builds reused and the two ways out:
+      `--rebuild`, or `version=` for changes that make old results wrong. A warning per
+      build would drown a sweep.
+    - **`version=` is the hard invalidation:** it changes the id, so old entries aren't even
+      candidates. That was already its job (20); now it's the only automatic one for code.
+    - **Docstrings no longer count as code** (19 is amended): editing documentation shouldn't
+      even make a build outdated. Leading docstrings of modules, classes and functions are
+      dropped from the AST before hashing. Rules with docstrings show as outdated once after
+      upgrading.
+    - **`--rebuild` replaces `--force`.** A bare `--rebuild` renews everything that isn't
+      fresh (outdated, stale, sticky included); `--rebuild K1,K2` rebuilds those kinds even
+      when fresh, which is what `--force` did. `--force` stays as a hidden alias. A value
+      with `=` is an assignment, so `get cycles --rebuild sw.bench=x` does what it reads as.
+      Python takes `force=` and `renew=True`.
+    - **Minor version (0.5):** builds that used to be rebuilt are now reused.
+86. **A field added to a kind is absent from older builds; reading it fails loudly.**
+    Requiring a default for every new field would make the common case (a rule now reports
+    something more) a chore, and a made-up default is a silent wrong answer.
+    - **Loading:** a stored result keeps the fields it has whose types still match. Other
+      declared fields take the class default if there is one, and are absent otherwise.
+      Fields the class no longer declares are ignored. A stored result of another kind still
+      counts as missing (it can't be the same artifact).
+    - **Reading an absent field** raises `MissingField`, a `FlowError` and an
+      `AttributeError`. So `getattr(a, "f", None)` and `hasattr` work for optional reads.
+      Its message names the build, its date and the command to rebuild it.
+    - **When it fails a build,** the failure lists the outdated deps lacking fields with a
+      `--rebuild KIND` command each, and the bare `--rebuild` for the whole point. The
+      exception's own rebuild sentence is dropped there, so it isn't said twice.
+    - **Caveat:** a dependent edited to read the new field is itself outdated, so it's reused
+      and nothing fails until it actually runs (a new point, a changed input, `--rebuild`).
+      That's consistent: its stored result was made without the field, and is still valid
+      for what it read then.
+    - `show` lists absent fields as not in this build.
 
 ## Proposed
 
