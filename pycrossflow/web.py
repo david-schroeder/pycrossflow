@@ -4,7 +4,7 @@ The page is prebuilt into pycrossflow/webui/ (its source lives in webui/ and nee
 rebuild it). This module uses the standard library only and is loaded only by `xflow web`; it
 is not part of the core.
 
-The graph it shows is every stored artifact (re-planned, so it shows as fresh, stale or
+The graph it shows is every stored artifact (re-planned, so it shows as fresh, outdated, stale or
 orphaned) plus the requests made from the UI ("watched" requests, kept in
 <store>/web.json). Builds and actions run in background threads of the server process.
 """
@@ -33,7 +33,7 @@ from . import cli
 from .config import FlowError, say
 from .engine import Engine, Node, _log
 from .flow import Flow, load
-from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields
+from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields, missing_fields
 from .store import Store
 
 STATIC = Path(__file__).parent / "webui"
@@ -128,7 +128,7 @@ class App:
         err, out = io.StringIO(), io.StringIO()
         try:
             with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
-                return cli.parser().parse_args(shlex.split(line))
+                return cli.rebuild_option(cli.parser().parse_args(shlex.split(line)))
         except SystemExit:
             msg = err.getvalue().strip().splitlines() or out.getvalue().strip().splitlines()
             raise FlowError(msg[-1].removeprefix("xflow: ") if msg else f"cannot parse {line!r}") from None
@@ -177,8 +177,7 @@ class App:
         return {"job": job.n}
 
     def _engine(self, a: Any) -> Engine:
-        force = [k for k in (a.force or "").split(",") if k]
-        return Engine(self.flow, stale=a.stale, force=force, jobs=a.jobs)
+        return Engine(self.flow, **cli._policy(a), jobs=a.jobs)
 
     def _run_get(self, job: Job, a: Any, kind: Any, points: list, swept: list[str]) -> None:
         try:
@@ -535,11 +534,11 @@ class App:
             "deps": [{"id": d.id, "kind": d.kind._xf_kind} for d in n.deps] if n else
                     [{"id": d["id"], "kind": d["kind"]} for d in meta.get("deps", [])],
             "built": {k: meta[k] for k in ("start", "seconds", "host", "pycrossflow") if k in meta},
-            "fields": None, "paths": [], "infeasible": None, "log": self._log_path(id) is not None}
+            "fields": None, "absent": [], "paths": [], "infeasible": None, "log": self._log_path(id) is not None}
         kind = n.kind if n is not None else self.flow.kinds.get(meta.get("kind", ""))
         res = self.store.load(kind, id, fp) if fp and kind else None
         if isinstance(res, Artifact):
-            out["fields"] = fields(res)
+            out["fields"], out["absent"] = fields(res), missing_fields(res)
             out["paths"] = sorted(set(_paths(out["fields"])))   # which field values are paths
         elif isinstance(res, Outcome):
             out["infeasible"] = res.reason
