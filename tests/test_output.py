@@ -118,7 +118,7 @@ def test_ctrl_c_exits_130_without_traceback(tmp_path):
     proc = subprocess.Popen([sys.executable, "-m", "pycrossflow.cli", "get", "r", "p.mode=sleep"],
                             cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True)
-    store = tmp_path / ".crossflow/store"
+    store = tmp_path / "build/store"
     for _ in range(100):                                           # wait until the job runs
         if list(store.glob("*/*/crossflow.log")):
             break

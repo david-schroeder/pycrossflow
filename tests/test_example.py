@@ -17,7 +17,7 @@ FIRST = ["get", "cycles", "cpu=turvo32,picorv32", "cpu.icache=1024,4096", "sw.be
 def xflow(tmp_path):
     d = tmp_path / "cpu_sweep"
     shutil.copytree(REPO / "examples/cpu_sweep", d,
-                    ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
+                    ignore=shutil.ignore_patterns("build", "results", "__pycache__"))
     log = tmp_path / "stub.log"
     env = {**os.environ, "PYTHONPATH": str(REPO), "STUB_LOG": str(log)}
     env.pop("CROSSFLOW_STORE", None)

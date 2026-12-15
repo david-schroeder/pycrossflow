@@ -12,7 +12,7 @@ import typing
 from pathlib import Path, PurePath
 from typing import Any, Iterator
 
-from .config import VERSION, strip_optional
+from .config import VERSION, strip_optional, warn
 from .rules import Artifact, Outcome, fields
 
 
@@ -23,16 +23,26 @@ def write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
+DEFAULT_DIR = "build"     # the store's folder in a project (CROSSFLOW_STORE overrides it)
+OLD_DIR = ".crossflow"    # before 0.4; a project that still has one gets a warning
+_warned: set[Path] = set()
+
+
 class Store:
     """`<base>/store/<id>/<fp>/` entries with `latest` and `.lock` per id, plus `<base>/failed/`.
 
-    `base` is `$CROSSFLOW_STORE` or `<root>/.crossflow`.
+    `base` is `$CROSSFLOW_STORE` or `<root>/build` (`<root>/.crossflow` before 0.4).
     """
 
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
-        self.base = Path(os.environ.get("CROSSFLOW_STORE") or self.root / ".crossflow").resolve()
+        self.base = Path(os.environ.get("CROSSFLOW_STORE") or self.root / DEFAULT_DIR).resolve()
         self.dir = self.base / "store"
+        old = self.root / OLD_DIR / "store"
+        if not os.environ.get("CROSSFLOW_STORE") and not self.dir.exists() and old.is_dir() and self.root not in _warned:
+            _warned.add(self.root)   # once per project and process
+            warn(f"pycrossflow 0.4 keeps its store in {DEFAULT_DIR}/, not {OLD_DIR}/; to keep the builds in "
+                 f"{self.root / OLD_DIR}, move them (mv {OLD_DIR} {DEFAULT_DIR}) or set CROSSFLOW_STORE={OLD_DIR}")
 
     def complete(self, id: str) -> set[str]:
         """fps of the completed entries (those with result.json) of `id`."""

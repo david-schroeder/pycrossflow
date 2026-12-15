@@ -104,7 +104,7 @@ def test_expand_cartesian_and_validates_every_point(schema):
 @pytest.fixture
 def example(tmp_path, monkeypatch):
     d = tmp_path / "cpu_sweep"
-    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
+    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns("build", "results", "__pycache__"))
     monkeypatch.chdir(d)
     log = tmp_path / "stub.log"
     monkeypatch.setenv("STUB_LOG", str(log))
@@ -136,7 +136,7 @@ def test_typo_fails_before_any_build(example, capsys):
     assert main(["get", "cycles", "cpu.icahce=2048"]) == 2
     err = capsys.readouterr().err
     assert "unknown key 'cpu.icahce'" in err and "did you mean 'cpu.icache'" in err
-    assert not (d / ".crossflow").exists() and not log.exists()
+    assert not (d / "build").exists() and not log.exists()
     assert main(["get", "cylces"]) == 2
     assert "did you mean 'cycles'" in capsys.readouterr().err
     assert main(["get", "cycles", "target=sky130", "target.part=x"]) == 2
@@ -206,7 +206,7 @@ def test_failure_exit_code(example, capsys):
     (d / "tools/spike").write_text("#!/bin/sh\nexit 1\n")
     assert main(["get", "cycles", "exec=iss"]) == 1
     err = capsys.readouterr().err
-    assert "failed" in err and (d / ".crossflow/failed").exists()
+    assert "failed" in err and (d / "build/failed").exists()
 
 
 def test_python_api(example):
@@ -320,7 +320,7 @@ def test_ls_stored_lists_artifacts_by_kind_fresh_or_stale(example, capsys):
     assert main(["ls", "--stored"]) == 0 and "nothing stored" in capsys.readouterr().out
     main(["get", "cycles", "sw.bench=coremark,median,dhrystone", "cpu=turvo32,picorv32"])
     (d / "sw/bench/median.c").write_text((d / "sw/bench/median.c").read_text() + "// edited\n")
-    store = d / ".crossflow/store"   # an entry whose kind the flow no longer has: an orphan
+    store = d / "build/store"   # an entry whose kind the flow no longer has: an orphan
     some = next(p for p in sorted(store.iterdir()) if json.loads((p / (p / "latest").read_text() / "meta.json").read_text())["kind"] == "elf")
     gone = store / "0000000000orphan0000"
     shutil.copytree(some, gone)
@@ -364,7 +364,7 @@ def test_show_explorer_opens_the_store_folder(example, capsys, monkeypatch):
     assert main(["show", "cycles", "sw.bench=coremark", "--explorer"]) == 0
     (path,) = opened
     assert path.parent.parent.name == "store" and (path / "result.json").exists()
-    assert "opened .crossflow/store/" in capsys.readouterr().out
+    assert "opened build/store/" in capsys.readouterr().out
     (d / "sw/bench/median.c").write_text("// edited\n")             # stale: its latest build opens
     assert main(["show", "cycles", "sw.bench=median", "--explorer"]) == 0
     assert opened[-1].name == (opened[-1].parent / "latest").read_text() and "stale" in capsys.readouterr().out

@@ -26,7 +26,7 @@ def test_layout_result_meta_latest(proj, tmp_path):
     flow, ns = proj
     e = flow.get(ns.Elf)
     n = node_of(flow, ns.Elf)
-    d = tmp_path / ".crossflow/store" / n.id / n.fp
+    d = tmp_path / "build/store" / n.id / n.fp
     assert e.out == d and e.elf == d / "prog.elf"
     assert (d.parent / "latest").read_text() == n.fp
     res = json.loads((d / "result.json").read_text())
@@ -211,7 +211,7 @@ def test_failed_build_moved_to_failed(proj, tmp_path):
 
     (_, r), = flow.sweep(Boom)
     assert r.status == "failed" and "tool crashed" in r.reason
-    failed = list((tmp_path / ".crossflow/failed").iterdir())
+    failed = list((tmp_path / "build/failed").iterdir())
     assert len(failed) == 1 and failed[0].name.startswith("boom-")
     assert (failed[0] / "partial").exists() and "RuntimeError" in (failed[0] / "crossflow.log").read_text()
     n = node_of(flow, Boom)
@@ -282,3 +282,42 @@ def test_gc_keeps_reachable_closure(proj, tmp_path):
     assert not (st.dir / "deadbeef").exists() and not (st.base / "failed").exists()
     assert removed == 2 and kept == 4
     assert flow.sweep(ns.Simulator, stale="reuse")  # still loadable after gc
+
+
+def test_store_is_build_and_never_a_source(tmp_path, capsys):
+    from pycrossflow import Artifact, Flow, sh
+    flow = Flow()
+    flow.root = tmp_path
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.c").write_text("int a;\n")
+
+    class Gen(Artifact):
+        copy: Path
+
+    @flow.rule(Gen)
+    def gen(c):
+        srcs = c.files("**/*.c")                 # from the root: reaches build/ unless kept out
+        def run(out):
+            (out / "copy.c").write_text("".join(p.read_text() for p in srcs))
+            return Gen(copy=out / "copy.c")
+        return run
+    first = flow.get(Gen)
+    assert first.copy.parent.parent.parent == tmp_path / "build/store"
+    (n,) = flow.plan(Gen)
+    assert n.status == "fresh" and n.paths == [tmp_path / "src/a.c"]   # its own output isn't an input
+
+
+def test_old_store_folder_warns_once(tmp_path, monkeypatch, capsys):
+    import pycrossflow.store as st
+    (tmp_path / ".crossflow/store").mkdir(parents=True)
+    monkeypatch.setattr(st, "_warned", set())
+    Store(tmp_path), Store(tmp_path)
+    err = capsys.readouterr().err
+    assert err.count("warning:") == 1 and "mv .crossflow build" in err and "CROSSFLOW_STORE=.crossflow" in err
+    monkeypatch.setattr(st, "_warned", set())
+    monkeypatch.setenv("CROSSFLOW_STORE", str(tmp_path / ".crossflow"))
+    assert Store(tmp_path).dir == tmp_path / ".crossflow/store" and capsys.readouterr().err == ""
+    monkeypatch.delenv("CROSSFLOW_STORE")
+    (tmp_path / "build/store").mkdir(parents=True)                # moved: no more warning
+    Store(tmp_path)
+    assert capsys.readouterr().err == ""

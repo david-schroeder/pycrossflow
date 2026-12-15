@@ -54,7 +54,7 @@ def test_do_builds_deps_then_runs_in_main_thread(actions, tmp_path):
     flow, ns, ran = actions
     flow.do("show_cycles", {"sw.bench": "dhry"})
     (cycles, main_thread, work), = ran
-    assert main_thread and work == tmp_path / ".crossflow/work/show_cycles"
+    assert main_thread and work == tmp_path / "build/work/show_cycles"
     assert cycles == flow.get(ns.Cycles, {"sw.bench": "dhry"}).cycles
     assert ns.calls["cycles"] == 1
     (work / "stale.txt").write_text("from last time")
@@ -115,5 +115,5 @@ def test_cli_do(actions, tmp_path, capsys, monkeypatch):
     assert main(["ls"]) == 0
     out = capsys.readouterr().out
     assert "\nactions\n" in out and re.search(r"\n    show_cycles  +Print the cycles", out) and re.search(r"\n    program  +Fpga", out)
-    assert (tmp_path / ".crossflow/work/show_cycles").exists()
-    assert main(["gc"]) == 0 and not (tmp_path / ".crossflow/work").exists()
+    assert (tmp_path / "build/work/show_cycles").exists()
+    assert main(["gc"]) == 0 and not (tmp_path / "build/work").exists()

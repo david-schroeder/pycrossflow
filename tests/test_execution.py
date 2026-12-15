@@ -102,7 +102,7 @@ def test_failure_blocks_only_dependents(proj, tmp_path):
     assert isinstance(rows["coremark"], Uses)
     assert rows["dhry"].status == "blocked" and "license server down" in rows["dhry"].reason
     assert ns.calls["elf"] == 2                     # independent work continued
-    assert len(list((tmp_path / ".crossflow/failed").iterdir())) == 1
+    assert len(list((tmp_path / "build/failed").iterdir())) == 1
 
 
 def test_a_rule_that_exits_fails_instead_of_hanging(proj, tmp_path):
@@ -123,7 +123,7 @@ def test_a_rule_that_exits_fails_instead_of_hanging(proj, tmp_path):
     assert done, "the request hung"
     ((_, r),) = done[0]
     assert r.status == "failed" and "SystemExit: 3" in r.reason
-    assert len(list((tmp_path / ".crossflow/failed").iterdir())) == 1
+    assert len(list((tmp_path / "build/failed").iterdir())) == 1
 
 
 def test_closure_loop_builds_exactly_seeds_0_to_k(proj):

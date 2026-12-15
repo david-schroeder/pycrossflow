@@ -275,11 +275,15 @@ class Engine:
 
     def glob(self, *patterns: str) -> tuple[Path, ...]:
         """The files (not directories) matching any of some absolute globs, sorted as paths sort;
-        read once per invocation (planning threads wait for the first rather than glob too)."""
+        read once per invocation (planning threads wait for the first rather than glob too).
+        Nothing in the store matches: outputs are never sources (`build/` isn't hidden, so
+        `**` would otherwise reach into it)."""
+        store = os.path.join(str(self.store.base), "")
         with self.glob_lock:
             if patterns not in self.globs:
                 hits = {Path(os.path.normpath(p)) for g in patterns for p in glob.glob(g, recursive=True)
-                        if os.path.isfile(p)} if len(patterns) == 1 else {p for g in patterns for p in self.glob(g)}
+                        if os.path.isfile(p) and not os.path.abspath(p).startswith(store)} \
+                    if len(patterns) == 1 else {p for g in patterns for p in self.glob(g)}
                 self.globs[patterns] = tuple(sorted(hits, key=path_order))
             return self.globs[patterns]
 

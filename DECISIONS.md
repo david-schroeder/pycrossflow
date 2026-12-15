@@ -337,6 +337,18 @@ earlier number is given.
     - **Over SSH:** with no display, it is an error that gives the path, not a silent no-op.
     - **Sweeps:** at most 5 windows. A sweep beyond that is an error, since a hundred windows
       is never what you meant.
+84. **The store's folder is `build/` (0.4), no longer `.crossflow/`.** It's where users look
+    for build outputs, and what other flows call it (pydesignflow uses `build/` too).
+    - **Not hidden:** Python's glob skips hidden folders, so a `**` glob from the root never
+      reached `.crossflow/`. It would reach `build/`, take a rule's outputs for its inputs and
+      make every build stale the next. So `c.files()` drops matches inside the store, whatever
+      its location. The walk into it remains, a cost only for globs from the project root.
+    - **No automatic move:** moving a store can't be undone in a shared setup, and `build/`
+      may already be another tool's. pycrossflow warns, once per project and process, while
+      `.crossflow/store` exists and `build/store` doesn't, and says how to move it or keep it
+      with `CROSSFLOW_STORE`. Fingerprints don't involve the folder, so a moved store stays
+      fresh.
+    - **Minor version (0.4):** the change needs users to act.
 
 ## Proposed
 

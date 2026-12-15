@@ -251,13 +251,15 @@ Canonical JSON (sorted keys, compact separators, tuples as lists), hashed with S
 
 ## 6. Store
 ```
-.crossflow/                  # or $CROSSFLOW_STORE (shareable between checkouts/users)
+build/                       # or $CROSSFLOW_STORE (shareable between checkouts/users); .crossflow/ before 0.4
   store/<id>/<fp>/           # out dir: rule outputs + result.json + meta.json + crossflow.log
   store/<id>/latest          # fp of the most recent completed build (written atomically)
   store/<id>/.lock
   failed/<kind>-<id>-<ts>/   # failed builds are moved here for debugging
   work/<action>/             # working directory of an action (§4.8), emptied before each run
 ```
+- Files in the store never match `c.files()` globs: outputs are never sources.
+- If `build/store/` doesn't exist but `.crossflow/store/` does, pycrossflow warns once per project how to move it (or to set `CROSSFLOW_STORE`). It doesn't move the folder itself.
 - Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
 - Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
 - `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to the project root (`root:`), or else as absolute paths (`abs:`).
@@ -369,7 +371,7 @@ Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a propert
 | task method | rule function producing an artifact kind |
 | `requires={'syn': '.synthesize'}` | `c.need(Netlist)` |
 | `Result` object | `Artifact` subclass with declared fields |
-| `build/<block>/<task>/` | `.crossflow/store/<id>/<fp>/` |
+| `build/<block>/<task>/` | `build/store/<id>/<fp>/` |
 | explicit rebuild | `sticky=True` + `--force` |
 | task with GUI or hardware side effects (`program`, `sim_rtl_questa`) | action (§4.8): `xflow do program` |
 

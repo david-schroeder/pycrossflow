@@ -112,15 +112,15 @@ $ xflow get cycles
 build elf 07ae2475e10f Point()
 build cycles 27d193563bb3 Point()
 status  path
-built   .crossflow/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
+built   build/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
 summary: 2 built
 
 $ xflow get cycles cpu=small,big sw.bench='*'
 cpu    sw.bench  status  path
-small  hello     fresh   .crossflow/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
-small  sort      built   .crossflow/store/e0ab9e120d516aaca119/01c0ddbfff56528f2575
-big    hello     built   .crossflow/store/c787eb57185b43e6497e/1187d3633ec3deea863b
-big    sort      built   .crossflow/store/3cc55610e4192846dcca/3e5abb2ec28ab4fbaa15
+small  hello     fresh   build/store/27d193563bb38f467c1e/b62ca4061b84eee0e11c
+small  sort      built   build/store/e0ab9e120d516aaca119/01c0ddbfff56528f2575
+big    hello     built   build/store/c787eb57185b43e6497e/1187d3633ec3deea863b
+big    sort      built   build/store/3cc55610e4192846dcca/3e5abb2ec28ab4fbaa15
 summary: 4 built, 2 fresh
 ```
 
@@ -159,7 +159,7 @@ cycles  cpu=big
   rule    simulate
   id      c787eb57185b43e6497e
   fp      1187d3633ec3deea863b
-  path    .crossflow/store/c787eb57185b43e6497e/1187d3633ec3deea863b
+  path    build/store/c787eb57185b43e6497e/1187d3633ec3deea863b
   reads
     cpu.top     'big_core'
     cpu.icache  16384
@@ -303,8 +303,8 @@ Plan context `c`:
 | `c.files(*globs, optional=False)` | declare source files |
 | `c.skip(reason)` | mark the request n/a |
 
-Store layout. The default location is `.crossflow/`; set `$CROSSFLOW_STORE` to share one
-between checkouts.
+Store layout. The default location is `build/` in the project; set `$CROSSFLOW_STORE` to
+put it elsewhere, for instance to share one between checkouts.
 
 ```
 store/<id>/<fp>/    out dir: outputs, result.json (written last: completion marker), meta.json, crossflow.log
@@ -314,6 +314,25 @@ failed/<kind>-<id>-<ts>/
 ```
 
 Builds happen in place, because EDA tools embed absolute paths in their outputs.
+
+## Upgrading from 0.3
+
+The store moved from `.crossflow/` to `build/` in 0.4. Projects and fingerprints are unchanged,
+so a moved store stays fresh and nothing is rebuilt:
+
+```sh
+mv .crossflow build                  # in each project (and add build/ to .gitignore)
+```
+
+- **To keep the old folder** instead: `export CROSSFLOW_STORE=.crossflow`.
+- **Reminder:** until you do one of these, every command warns that `.crossflow/` still exists.
+- **If your project already uses `build/`** for something else (a CMake tree, say), point
+  `CROSSFLOW_STORE` elsewhere. pycrossflow only writes `build/store/`, `build/failed/`,
+  `build/work/` and `build/web.json`, but `xflow gc` empties `failed/` and `work/`.
+- **Globs:** files in the store never match `c.files()`. `build/` isn't hidden as
+  `.crossflow/` was, and a `**` glob from the project root would otherwise take a rule's
+  outputs for its inputs. It still walks the folder, so for a big store, glob from the source
+  folders instead.
 
 ## Upgrading from 0.2
 
