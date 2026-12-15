@@ -74,7 +74,7 @@ def hello(c):
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     d = tmp_path / "cpu_sweep"
-    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns(".crossflow", "results", "__pycache__"))
+    shutil.copytree(EXAMPLE, d, ignore=shutil.ignore_patterns("build", ".crossflow", "results", "__pycache__"))
     (d / "crossflow.py").write_text((d / "crossflow.py").read_text() + EXTRA)
     monkeypatch.chdir(d)
     a = App(pycrossflow.load())
