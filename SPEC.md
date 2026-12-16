@@ -85,7 +85,7 @@ class Sw(Params):                        # keys "sw.isa", "sw.flags", "sw.bench"
     bench: str = Axis("coremark", lambda: sorted(p.stem for p in Path("sw/bench").glob("*.c")))
 ```
 - Every params field needs a default. The namespace is the snake_case class name or `name=`.
-- `Axis(default, values)` adds a domain: a list, or a zero-argument callable evaluated at most once per invocation. Domains are used for `*` expansion and `c.values()`.
+- `Axis(default, values)` adds a domain (type checkers see it as its default's type, so `isa: str = Axis(...)` checks): a list, or a zero-argument callable evaluated at most once per invocation. Domains are used for `*` expansion and `c.values()`.
 - Params have no variants. Use a group when you need variants.
 
 ### 3.3 Types and validation
@@ -327,6 +327,8 @@ g = flow.plan(Cycles, {...})                  # dry run: nodes with statuses; g.
 flow.do("program", {"target": "arty_a7"})     # run an action (§4.8); dry=True returns its Plan
 d = flow.describe()                           # the whole flow as JSON-compatible data
 ```
+The package ships `py.typed`. Its public API is typed for static checkers (pyright/Pylance, mypy): `@flow.config` returns the class it is given, `c.need(Kind)` returns a `Kind`, and `sh(..., capture=True)` returns `str`.
+
 These methods take the same options as the CLI, as keyword arguments (`stale=`, `force=`, `renew=`, `jobs=`). `Outcome` has `.status` and `.reason`. `flow.plan()` returns a `Plan`: a list of nodes, dependencies first, with `.rows` giving every requested point's result or Outcome, including n/a and failure reasons.
 
 ### 8.4 Suggested layout

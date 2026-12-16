@@ -16,6 +16,7 @@ from .engine import Engine, Node
 from .rules import Artifact, Outcome, Rule
 
 K = TypeVar("K", bound=Artifact)
+C = TypeVar("C", bound=type)
 _loaded: list[str] = []   # project modules imported by the previous load()
 
 
@@ -39,7 +40,7 @@ class Flow:
         self._configs: list[type] = []
         self._schema: Schema | None = None
 
-    def config(self, cls: type) -> type:
+    def config(self, cls: C) -> C:
         """Class decorator registering a group root (direct `Group` subclass) or a `Params` class."""
         if not (isinstance(cls, type) and (Group in cls.__bases__ or Params in cls.__bases__)):
             raise ConfigError(f"@flow.config expects a direct subclass of Group or Params, got {cls!r}")

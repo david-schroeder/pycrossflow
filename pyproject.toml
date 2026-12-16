@@ -4,19 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycrossflow"
-version = "0.5.0"
+version = "0.5.1"
 description = "Minimal parameter-space flow framework for hardware design flows"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest", "notcl"]
+typecheck = ["pyright", "mypy"]
 
 [project.scripts]
 xflow = "pycrossflow.cli:main"
 
 [tool.setuptools]
 packages = ["pycrossflow"]
+
+[tool.setuptools.package-data]
+pycrossflow = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

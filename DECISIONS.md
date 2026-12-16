@@ -392,6 +392,21 @@ earlier number is given.
       That's consistent: its stored result was made without the field, and is still valid
       for what it read then.
     - `show` lists absent fields as not in this build.
+87. **The public API type-checks (0.5.1).** Pylance flagged every `class Fpga(Target,
+    abstract=True)`: `@flow.config` was annotated `type -> type`, so a decorated root was a
+    plain `type` to checkers, and its variants' class keywords hit `type.__init_subclass__`.
+    - `config` returns what it's given (a `TypeVar` bound to `type`).
+    - **`Axis()` is a function typed as its default,** like `dataclasses.field`, returning an
+      internal `_Axis`. A class with a checker-only `__new__` worked for pyright but not mypy.
+      The cost: `isinstance(x, Axis)` no longer works, which only internals did.
+    - `sh()` has overloads, so `capture=True` gives `str`, not `str | None`.
+    - **`py.typed`** is shipped. Without it mypy treats the package as untyped and rejects the
+      class keywords of any subclass of its classes.
+    - **A test runs pyright and mypy** on a sample and the example project, and checks that a
+      wrongly typed `Axis` default is reported. It skips when they aren't installed (pyright
+      fetches Node on first run), so the core's test deps stay pytest only.
+    - Only the API is in scope: mypy on the package's own source still reports internals
+      (dynamic `_xf_*` attributes and the like).
 
 ## Proposed
 

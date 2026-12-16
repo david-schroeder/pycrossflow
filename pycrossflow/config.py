@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 from typing import Any, Callable, TypeVar, overload
 
 T = TypeVar("T")
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 SCALARS = (str, int, float, bool)
 RESERVED_FIELDS = ("implies", "variant")
 
@@ -136,14 +136,23 @@ def _hints(cls: type) -> dict[str, Any]:
 
 # ---- declarations -------------------------------------------------------------
 
-class Axis:
-    """A params field default with a domain: a list, or a zero-argument callable evaluated lazily."""
+class _Axis:
+    """What `Axis()` makes: a params field's default and its domain."""
 
     def __init__(self, default: Any, values: list | Callable[[], Any]):
         self.default, self.values = default, values
 
     def __repr__(self) -> str:
         return f"Axis({self.default!r})"
+
+
+def Axis(default: T, values: list | Callable[[], Any]) -> T:
+    """A params field default with a domain: a list, or a zero-argument callable evaluated lazily.
+
+    Typed as its default, so `isa: str = Axis("rv32imc", [...])` type-checks (like
+    `dataclasses.field`).
+    """
+    return typing.cast(T, _Axis(default, values))
 
 
 class Group:
@@ -195,7 +204,7 @@ class _NS:
                 raise ConfigError(f"{label}: field {ns}.{f} has type {tname(tp)}; allowed: "
                                   "str, int, float, bool, list[...], dict[str, ...], X | None")
             v = self.values.get(f)
-            if f in self.values and not isinstance(v, Axis) and not type_check(v, tp):
+            if f in self.values and not isinstance(v, _Axis) and not type_check(v, tp):
                 raise ConfigError(f"{label}: {ns}.{f} must be {tname(tp)}, got {v!r}")
 
 
@@ -274,7 +283,7 @@ class Schema:
         for f, tp in p.fields.items():
             if f not in p.values:
                 raise ConfigError(f"params field {ns}.{f} ({cls.__name__}) needs a default")
-            if isinstance(p.values[f], Axis):
+            if isinstance(p.values[f], _Axis):
                 ax = p.values[f]
                 if not type_check(ax.default, tp):
                     raise ConfigError(f"{cls.__name__}: {ns}.{f} must be {tname(tp)}, got {ax.default!r}")

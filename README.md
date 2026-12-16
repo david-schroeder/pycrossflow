@@ -24,7 +24,12 @@ The full specification is in [SPEC.md](SPEC.md). Judgment calls are recorded in
 ```sh
 pip install -e .          # installs the `xflow` command
 pip install -e .[test]    # plus pytest and notcl; run the tests with `pytest`
+pip install -e .[typecheck]   # plus pyright and mypy, so the tests also type-check the API
 ```
+
+pycrossflow ships type information (`py.typed`), so pyright, Pylance and mypy check projects
+against it. Default editable installs hide the package from mypy; install with
+`--config-settings editable_mode=compat` if you use mypy on a checkout.
 
 If you run Python from the directory that *contains* this checkout (so that `pycrossflow/`,
 the checkout, is in the working directory), a default editable install can import the checkout

@@ -12,7 +12,7 @@ import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Literal, overload
 
 from .config import FlowError, H, Point, assignments, canon, say, suggest, warn
 from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, MissingField, NotApplicable, Outcome,
@@ -23,6 +23,15 @@ _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_lo
 _hashes: dict[tuple[str, int, int], str] = {}
 
 
+@overload
+def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None,
+       env: dict[str, str] | None = None, capture: Literal[True]) -> str: ...
+@overload
+def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None,
+       env: dict[str, str] | None = None, capture: Literal[False] = False) -> None: ...
+@overload
+def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None,
+       env: dict[str, str] | None = None, capture: bool = False) -> str | None: ...
 def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None,
        env: dict[str, str] | None = None, capture: bool = False) -> str | None:
     """Run a command; tee it and its output into the current job's crossflow.log.
