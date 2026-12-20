@@ -13,6 +13,7 @@ from typing import Any, Callable, TypeVar
 
 from .config import ConfigError, FlowError, Group, Params, Point, Schema, is_container, suggest, tname
 from .engine import Engine, Node
+from .helpers import tool_version
 from .rules import Artifact, Outcome, Rule
 
 K = TypeVar("K", bound=Artifact)
@@ -32,8 +33,11 @@ class Flow:
 
     def __init__(self, resources: dict[str, int] | None = None):
         self.resources = {"cpu": os.cpu_count() or 1, **(resources or {})}
-        caller = sys._getframe(1).f_globals.get("__file__")
-        self.root = Path(caller).resolve().parent if caller else Path.cwd()
+        g = sys._getframe(1).f_globals
+        caller, package = g.get("__file__"), g.get("__package__") or ""
+        # where the caller's top-level package is (crossflow/'s parent), or the caller's folder
+        self.root = Path(caller).resolve().parents[package.count(".") + 1 if package else 0] \
+            if caller else Path.cwd()
         self.rules: list[Rule] = []
         self.actions: dict[str, Rule] = {}
         self.kinds: dict[str, type[Artifact]] = {}
@@ -247,6 +251,7 @@ def load(path: str | os.PathLike | None = None) -> Flow:
     root = p.parent.parent if package else p.parent
     for m in _loaded:
         sys.modules.pop(m, None)
+    tool_version.cache_clear()
     before = set(sys.modules)
     os.chdir(root)
     if str(root) not in sys.path:

@@ -254,7 +254,11 @@ That's the core. The patterns below are all built from rules and points.
 - **Inapplicability.** `when=Fpga` makes `closed_bitstream` *n/a* for `target=sky130`. `run` can
   raise `Infeasible(reason)`, which is cached like a result.
 - **Tool versions.** A params field, with a `@property` for the binary path. An upgrade then
-  changes exactly the ids of the rules that read it.
+  changes exactly the ids of the rules that read it. To follow what is installed, make it a
+  derived value that asks the tool: `return tool_version("vsim", "-version")` (the first
+  line it prints, or `"missing"`).
+- **Variants from a registry.** `Sw.variant(name, dir=name, default=i == 0)` in a loop over a
+  list of programs, boards or testbenches.
 - **Interactive steps.** GUIs, programming a board or running software on it make no
   artifact; they are *actions*. An action plans what it needs like a rule, and its `run(work)`
   runs in the main thread once that is built:
@@ -272,7 +276,8 @@ That's the core. The patterns below are all built from rules and points.
   `xflow do program --dry` shows what it would build.
 - **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
   `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
-  goes to the job's `crossflow.log`. List helpers and tool wrappers a rule calls in
+  goes to the job's `crossflow.log`. What Python code prints in a job goes there too, so
+  tool wrappers can just `print()`. List helpers and tool wrappers a rule calls in
   `uses=[...]`, so editing them makes the rule's builds outdated.
 - **Several modules.** A project can be a package: `crossflow/__init__.py` declares the
   parameter space and kinds, and modules beside it hold the rules and actions by area. They
@@ -324,6 +329,7 @@ Plan context `c`:
 | `c.need(Kind, overrides, optional=, **groups)` | declare a dep |
 | `c.value(...)` | declare a dep and block until it is built (dynamic dep) |
 | `c.files(*globs, optional=False)` | declare source files |
+| `c.file(path)` | declare one source file; an error unless exactly one matches |
 | `c.skip(reason)` | mark the request n/a |
 
 Store layout. The default location is `build/` in the project; set `$CROSSFLOW_STORE` to
@@ -336,7 +342,10 @@ store/<id>/.lock    flock; builds of one id are serialized across processes
 failed/<kind>-<id>-<ts>/
 ```
 
-Builds happen in place, because EDA tools embed absolute paths in their outputs.
+Builds happen in place, because EDA tools embed absolute paths in their outputs. A build
+whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
+`inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
+sticky rule reuses it as stale; otherwise the next run rebuilds it.
 
 ## Upgrading from 0.4
 

@@ -32,10 +32,12 @@ _say_lock = threading.Lock()
 
 
 def say(msg: str) -> None:
-    """Print a progress message to stderr (one write per line, safe across threads)."""
+    """Print a progress message to stderr (one write per line, safe across threads), also from
+    inside a job, whose own output goes to its log."""
+    err = getattr(sys.stderr, "_xf_terminal", sys.stderr)
     with _say_lock:
-        sys.stderr.write(msg + "\n")
-        sys.stderr.flush()
+        err.write(msg + "\n")
+        err.flush()
 
 
 def warn(msg: str) -> None:
@@ -171,12 +173,13 @@ class Group:
             cls._xf_root._xf_members.append(cls)
 
     @classmethod
-    def variant(cls, name: str, base: type | None = None, **values: Any) -> type:
-        """Create a variant `name` programmatically, subclassing `base` (default: this class)."""
+    def variant(cls, name: str, base: type | None = None, *, default: bool = False, **values: Any) -> type:
+        """Create a variant `name` programmatically, subclassing `base` (default: this class);
+        `default=True` makes it the group's default."""
         base = base or cls
-        clsname = "".join(p[:1].upper() + p[1:] for p in name.split("_")) or "Variant"
+        clsname = "".join(p[:1].upper() + p[1:] for p in re.split(r"[_-]", name)) or "Variant"
         ns = {"__module__": base.__module__, "__qualname__": clsname, **values}
-        return type(clsname, (base,), ns, name=name)
+        return type(clsname, (base,), ns, name=name, default=default)
 
 
 class Params:

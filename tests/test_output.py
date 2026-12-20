@@ -36,7 +36,7 @@ class Res(Artifact):
 def res(c):
     n = c["p.n"]
     def run(out):
-        print(f"python print from job {n}")              # stray stdout from Python code
+        print(f"python print from job {n}")              # Python output: to the job's log
         with Tclsh(cwd=out) as t:
             t.puts(f"hello from session {n}")
             t.after(300)
@@ -99,9 +99,10 @@ def test_notcl_sessions_log_to_their_jobs_and_json_stays_clean(tmp_path):
         log = (Path(r["path"]) / "crossflow.log").read_text()
         assert f"hello from session {n}" in log and "puts" in log  # tool output and notcl echo
         assert f"hello from session {n % 3 + 1}" not in log        # only its own session
+        assert f"python print from job {n}\n" in log               # and what Python prints
         assert r["fields"]["pwd"] == r["path"]                     # the session ran in out/
     assert "hello from session" not in p.stderr                    # terminal: progress only
-    assert "python print from job 1" in p.stderr                   # stray prints: stderr
+    assert "python print" not in p.stderr
 
 
 def test_failure_shows_log_tail(tmp_path):

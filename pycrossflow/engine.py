@@ -7,6 +7,7 @@ import hashlib
 import os
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -74,6 +75,46 @@ def logged(cmd: Iterable[str | os.PathLike]) -> list[str]:
     return ["sh", "-c", 'f=$1; shift; exec "$@" >>"$f" 2>&1', "sh", str(logp), *args] if logp else args
 
 
+class _JobOutput:
+    """What `sys.stdout` and `sys.stderr` become once a job has run: inside a job, what Python
+    code prints goes to the job's log; elsewhere it goes to the stream this wraps
+    (`_xf_terminal`)."""
+
+    def __init__(self, stream: Any):
+        self._xf_terminal = stream
+
+    def write(self, s: str) -> int:
+        logp = _log.get()
+        if logp is None:
+            return self._xf_terminal.write(s)
+        with open(logp, "a") as f:
+            return f.write(s)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        if _log.get() is None:
+            self._xf_terminal.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._xf_terminal, name)
+
+
+_output_lock = threading.Lock()
+
+
+def route_output() -> None:
+    """Make what Python code prints inside a job go to the job's log (wraps `sys.stdout` and
+    `sys.stderr`, unless they already are)."""
+    with _output_lock:
+        for name in ("stdout", "stderr"):
+            stream = getattr(sys, name)
+            if stream is not None and not isinstance(stream, _JobOutput):
+                setattr(sys, name, _JobOutput(stream))
+
+
 def file_hash(p: Path) -> str:
     """Content hash of a file, cached by (path, size, mtime_ns)."""
     st = p.stat()
@@ -95,10 +136,19 @@ class Node:
         self.fp: str | None = None
         self.chosen_fp: str | None = None
         self.file_hashes: dict[str, str] = {}
+        # the chosen entry was built while these files changed; dependents then see `key`, unique
+        # to that build, rather than its fp
+        self.inputs_changed: list[str] = []
+        self.changed_key: str | None = None
         self.status: str | None = None   # fresh | stale | missing (decided before building)
         self.action: str | None = None   # use | reuse | build
         self.result: Artifact | Outcome | None = None
         self.fut: Future | None = None
+
+    @property
+    def key(self) -> str | None:
+        """What dependents' fps use: the chosen entry's fp, or its `changed_key`."""
+        return self.changed_key or self.chosen_fp
 
     @property
     def name(self) -> str:
@@ -345,12 +395,13 @@ class Engine:
             hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
             self.filesets[key] = (hashes, canon(hashes))
         node.file_hashes, files = self.filesets[key]
-        deps = {d.id: d.chosen_fp for d in node.deps}
+        deps = {d.id: d.key for d in node.deps}
         # = H(node.id, node.rule.code, node.file_hashes, deps), with the file set's JSON reused
         node.fp = hashlib.sha256(f"[{canon(node.id)},{canon(node.rule.code)},{files},{canon(deps)}]"
                                  .encode()).hexdigest()[:20]
-        done = self.store.complete(node.id)
-        node.status = "fresh" if node.fp in done else self._why_not_fresh(node) if done else "missing"
+        done = self.store.complete(node.id)   # those built while their inputs changed are never fresh
+        node.status = "fresh" if node.fp in done and node.fp not in self.store.changed(node.id) else \
+            self._why_not_fresh(node) if done else "missing"
         forced = node.kind._xf_kind in self.force
         if node.status == "fresh" and not forced:
             r = self.store.load(node.kind, node.id, node.fp)
@@ -365,8 +416,11 @@ class Engine:
             fp = self.store.latest(node.id)
             r = self.store.load(node.kind, node.id, fp) if fp else None
             if r is not None:
+                m = self.store.meta(node.id, fp) or {}
+                node.inputs_changed, node.changed_key = m.get("inputs_changed", []), m.get("changed_key")
                 if node.status == "stale":
-                    warn(f"reusing stale {node.name}{' (sticky)' if node.rule.sticky else ''}; "
+                    why = ", built while its inputs changed" if node.changed_key else ""
+                    warn(f"reusing stale {node.name}{' (sticky' + why + ')' if node.rule.sticky else ''}; "
                          f"rebuild with --rebuild {node.kind._xf_kind} (or --rebuild for everything)")
                 node.action, node.chosen_fp = "reuse", fp
                 return r
@@ -388,20 +442,44 @@ class Engine:
                 + "".join(f"\n    {cmd(d)} --rebuild {d.kind._xf_kind}" for d in lacking)
                 + f"\n  or renew everything outdated:\n    {cmd(node)} --rebuild") if lacking else ""
 
+    def _changed_inputs(self, node: Node) -> list[str]:
+        """Files whose contents differ from those `node`'s fp was computed from: its declared
+        files and its deps', all the way down, since its fp covers theirs and a dep's artifact
+        may point at them (a file list read by the tool)."""
+        seen, filesets, todo = set(), {}, [node]
+        while todo:
+            n = todo.pop()
+            if n.id not in seen:
+                seen.add(n.id)
+                filesets[id(n.file_hashes)] = n.file_hashes   # nodes with the same globs share one
+                todo += n.deps
+        changed = set()
+        for hashes in filesets.values():
+            for rel, h in hashes.items():
+                if rel not in changed:
+                    try:
+                        if file_hash(Path(os.path.normpath(self.root / rel))) == h:
+                            continue
+                    except OSError:
+                        pass
+                    changed.add(rel)
+        return sorted(changed)
+
     def _why_not_fresh(self, node: Node) -> str:
         """"outdated" if the latest build differs only in the rule's code (its files and deps are
-        the same), else "stale": its inputs changed."""
+        the same), else "stale": its inputs changed (or changed while it was built)."""
         latest = self.store.latest(node.id)
         m = self.store.meta(node.id, latest) if latest else None
-        if m and m.get("code") != node.rule.code and m.get("files") == node.file_hashes and \
-                {d["id"]: d["fp"] for d in m.get("deps", [])} == {d.id: d.chosen_fp for d in node.deps}:
+        if m and not m.get("changed_key") and m.get("code") != node.rule.code and m.get("files") == node.file_hashes \
+                and {d["id"]: d.get("key", d["fp"]) for d in m.get("deps", [])} == {d.id: d.key for d in node.deps}:
             return "outdated"
         return "stale"
 
     def _build(self, node: Node) -> Artifact | Outcome:
         try:
             with self.store.lock(node.id):
-                if node.kind._xf_kind not in self.force and node.fp in self.store.complete(node.id):
+                if node.kind._xf_kind not in self.force and \
+                        node.fp in self.store.complete(node.id) - self.store.changed(node.id):
                     r = self.store.load(node.kind, node.id, node.fp)  # built by another process
                     if r is not None:
                         node.action = "use"
@@ -409,6 +487,7 @@ class Engine:
                 out = self.store.prepare(node.id, node.fp)  # type: ignore[arg-type]
                 say(f"build {node.name} {node.point}")
                 (out / "crossflow.log").touch()
+                route_output()
                 t0, token = time.time(), _log.set(out / "crossflow.log")
                 try:
                     result: Artifact | Outcome = node.run(out)
@@ -429,6 +508,12 @@ class Engine:
                     return Outcome("failed", f"{type(e).__name__}: {msg}{hint} (see {dest})")
                 finally:
                     _log.reset(token)
+                changed = self._changed_inputs(node)
+                if changed:   # the tool may have read either contents: kept in place, never fresh
+                    node.inputs_changed, node.changed_key = changed, H(node.fp, changed, time.time_ns())
+                    warn(f"{node.name}: {', '.join(changed[:3])}{', …' if len(changed) > 3 else ''} "
+                         "changed while it was built, so it may be of either version; it is kept as "
+                         "stale: rebuilt next time, or reused with a warning if its rule is sticky")
                 self.store.commit(node, out, result, t0)
                 return result
         except Exception as e:

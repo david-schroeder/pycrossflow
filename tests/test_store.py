@@ -135,6 +135,74 @@ def test_downstream_fp_consistent_under_sticky_reuse(proj, tmp_path):
     assert r.meta["deps"][0]["fp"] == bit.chosen_fp
 
 
+@pytest.mark.parametrize("sticky", [False, True])
+def test_a_source_edited_during_a_build_makes_it_never_fresh(tmp_path, capsys, sticky):
+    flow = Flow()
+    flow.root = tmp_path
+    (tmp_path / "top.v").write_text("v1")
+    (tmp_path / "top.xdc").write_text("x1")
+    edits, built = [], []
+
+    class Srcs(Artifact):
+        files: list[Path]
+
+    @flow.rule(Srcs)
+    def srcs(c):
+        files = c.files("*.v")
+        return lambda out: Srcs(files=files)
+
+    class Net(Artifact):
+        text: str
+
+    @flow.rule(Net, sticky=sticky)
+    def net(c):
+        xdc, src = c.file("top.xdc"), c.need(Srcs)
+
+        def run(out):                              # like Vivado: reads the files the dep lists
+            built.append("net")
+            text = src.files[0].read_text() + xdc.read_text()
+            if edits:
+                src.files[0].write_text(edits.pop())   # the user edits it while it builds
+            return Net(text=text)
+        return run
+
+    class Report(Artifact):
+        text: str
+
+    @flow.rule(Report)
+    def report(c):
+        n = c.need(Net)
+
+        def run(out):
+            built.append("report")
+            return Report(text=n.text)
+        return run
+
+    edits.append("v2")
+    r = flow.get(Report)
+    assert "top.v changed while it was built" in capsys.readouterr().err
+    store = tmp_path / "build/store"
+    net = node_of(flow, Net)                       # top.v is v2 now
+    fp = Store(tmp_path).latest(net.id)
+    m = json.loads((store / net.id / fp / "meta.json").read_text())
+    key = m["changed_key"]
+    assert net.status == "stale" and m["inputs_changed"] == ["top.v"] and key != fp == m["fp"]
+    assert (store / net.id / fp / "inputs-changed").exists()            # kept in place
+    assert r.meta["deps"][0] == {"kind": "net", "id": net.id, "fp": fp, "key": key}
+    assert r.meta["inputs_changed"] == ["top.v"]   # its fp covers top.v too (through srcs)
+    (tmp_path / "top.v").write_text("v1")          # back to what net's fp was computed from
+    n = node_of(flow, Net)
+    assert n.fp == fp and n.status == "stale" and n.action == ("reuse" if sticky else "build")
+    flow.get(Report)
+    assert built == ["net", "report"] + (["report"] if sticky else ["net", "report"])
+    assert node_of(flow, Report).status == "fresh"
+    if sticky:   # report is built on that build of net: rebuilding net in place renews it too
+        flow.get(Report, force=["net"])
+        assert built[-2:] == ["net", "report"]
+    assert not (store / net.id / fp / "inputs-changed").exists()        # rebuilt clean, in place
+    assert node_of(flow, Net).status == "fresh"
+
+
 def test_force_rebuilds_fresh(proj):
     flow, ns = proj
     flow.get(ns.Simulator)

@@ -1,6 +1,7 @@
 """v0.3 M2: API fixes (plan rows, optional globs, CommandFailed, uses=) and multi-module
 projects (rule names, package projects, reloading)."""
 import os
+import sys
 import textwrap
 from pathlib import Path
 
@@ -195,6 +196,46 @@ def package(tmp_path, **modules):
     for name, text in modules.items():
         write(tmp_path / f"crossflow/{name}.py", text)
     return tmp_path / "crossflow"
+
+
+def test_project_root_is_known_while_it_imports(tmp_path):
+    pkg = package(tmp_path / "pkg", a=RULE_A + "\n    ROOT_IN_A = flow.root\n")
+    write(pkg / "__init__.py", INDEX + "    ROOT_AT_IMPORT = flow.root\n")
+    pycrossflow.load(pkg)
+    m = sys.modules["crossflow"]
+    assert m.ROOT_AT_IMPORT == sys.modules["crossflow.a"].ROOT_IN_A == tmp_path / "pkg"   # not crossflow/
+    write(tmp_path / "file/crossflow.py", INDEX + "    ROOT_AT_IMPORT = flow.root\n")
+    pycrossflow.load(tmp_path / "file/crossflow.py")
+    assert sys.modules["crossflow"].ROOT_AT_IMPORT == tmp_path / "file"
+
+
+def test_file_declares_exactly_one(tmp_path):
+    flow = Flow()
+    flow.root = tmp_path
+    for f in ("xdc/a.xdc", "xdc/b.xdc"):
+        write(tmp_path / f, f)
+
+    @flow.config
+    class Board(Params):
+        xdc: str = "xdc/a.xdc"
+
+    class F(Artifact):
+        xdc: Path
+
+    @flow.rule(F)
+    def f(c):
+        x = c.file(c[Board].xdc)
+        return lambda out: F(xdc=x)
+
+    assert flow.get(F).xdc == tmp_path / "xdc/a.xdc"
+    (n,) = flow.plan(F)
+    assert n.paths == [tmp_path / "xdc/a.xdc"] and n.globs == ["xdc/a.xdc"] and n.status == "fresh"
+    write(tmp_path / "xdc/a.xdc", "edited")
+    assert flow.plan(F)[0].status == "stale"                              # declared: hashed
+    with pytest.raises(FlowError, match=r"c\.file\('xdc/\*\.xdc'\): expected one file, found 2: a\.xdc, b\.xdc"):
+        flow.get(F, {"board.xdc": "xdc/*.xdc"})
+    with pytest.raises(FlowError, match=r"c\.file\('xdc/c\.xdc'\): expected one file, found none"):
+        flow.get(F, {"board.xdc": "xdc/c.xdc"})
 
 
 def test_rule_names_are_function_names(proj):

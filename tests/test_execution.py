@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+import pycrossflow
 from pycrossflow import Artifact, CommandFailed, Flow, Outcome, Params, sh
 from pycrossflow.engine import Engine
 
@@ -59,6 +60,59 @@ def test_resource_capacities_never_exceeded(tmp_path):
     assert flow.get(All).n == 18
     assert peak["cpu"] <= 4 and peak["lic"] <= 1
     assert peak["cpu"] >= 2  # there was parallelism
+
+
+def test_print_in_a_run_goes_to_its_log(tmp_path, capsys):
+    flow = Flow()
+    flow.root = tmp_path
+
+    class A(Artifact):
+        x: int
+
+    @flow.rule(A)
+    def a(c):
+        x = c["p.x"]
+
+        def run(out):
+            print("printed by the run")
+            print("warned by the run", file=sys.stderr)
+            if x:
+                raise RuntimeError("broken")
+            return A(x=x)
+        return run
+
+    @flow.config
+    class P(Params):
+        x: int = 0
+
+    r = flow.get(A)
+    log = (r.out / "crossflow.log").read_text()
+    assert log == "printed by the run\nwarned by the run\n"
+    out, err = capsys.readouterr()
+    assert "by the run" not in out + err and "build a " in err          # progress stays on the terminal
+    assert flow.sweep(A, {"p.x": 1})[0][1].status == "failed"
+    err = capsys.readouterr().err
+    assert "FAILED a " in err and "| printed by the run" in err and "| RuntimeError: broken" in err
+    print("printed outside a job")
+    assert capsys.readouterr().out == "printed outside a job\n"
+
+
+def test_tool_version_first_line_or_missing(tmp_path, monkeypatch):
+    from pycrossflow import tool_version
+    tool = tmp_path / "bin/xf-tool"
+    tool.parent.mkdir()
+    tool.write_text('#!/bin/sh\necho\ncat "$(dirname "$0")/version" >&2\n')
+    tool.chmod(0o755)
+    (tmp_path / "bin/version").write_text("xf-tool 1.2\nmore\n")
+    tool_version.cache_clear()
+    assert tool_version(str(tool), "--version") == "xf-tool 1.2"
+    assert tool_version(str(tmp_path / "bin/none")) == "missing"
+    (tmp_path / "bin/version").write_text("xf-tool 1.3\n")
+    assert tool_version(str(tool), "--version") == "xf-tool 1.2"       # cached per process
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj/crossflow.py").write_text("from pycrossflow import Flow\nflow = Flow()\n")
+    pycrossflow.load(tmp_path / "proj/crossflow.py")                     # load() clears the cache
+    assert tool_version(str(tool), "--version") == "xf-tool 1.3"
 
 
 def test_jobs_sets_cpu_capacity(tmp_path):

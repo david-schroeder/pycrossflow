@@ -1,10 +1,9 @@
 # pycrossflow v0.3 plan
 
-v0.3 addresses the problems that porting the RISC-V Lab flow
-(github.com/tub-msc/rvlab) to v0.2 exposed. That port isn't part of this repository; paths
-like `../rvlab-crossflow` below refer to it. Each item below gives the problem as it showed up in
-the port, the proposed change with its API, the spec sections it touches, and an estimate in
-core lines.
+v0.3 addresses the problems that porting an existing FPGA project's flow to v0.2 exposed.
+That port isn't part of this repository; "the port" and "the project" below refer to it. Each
+item below gives the problem as it showed up in the port, the proposed change with its API,
+the spec sections it touches, and an estimate in core lines.
 
 Status: implemented in v0.3.0, with the recommended option for each decision at the end.
 Deviations are recorded in DECISIONS.md (64–78), notably the line budget (~2050 instead of
@@ -24,7 +23,7 @@ Deviations are recorded in DECISIONS.md (64–78), notably the line budget (~205
 
 ### A. Actions: steps that build nothing (priority: must)
 
-**Problem.** rvlab has five kinds of interactive steps:
+**Problem.** The project has five kinds of interactive steps:
 
 - simulation GUIs;
 - RTL elaboration in the Vivado GUI;
@@ -161,7 +160,7 @@ exits with 130, prints no traceback, and the next `--dry` reports `missing`.
 | `c.files()` warns on every empty pattern, so optional patterns needed workarounds (`*.[Sc]`, declaring a whole directory) | `c.files(*globs, optional=False)`: with `optional=True`, empty patterns don't warn. This mirrors `c.need(optional=True)`. | ~3 |
 | `c.files()` returned paths containing `..` for patterns outside the root, so the port normalized them itself | return normalized absolute paths (`os.path.normpath`) | ~1 |
 | lint findings are data, but `sh()` raises on nonzero exit, so the port called `subprocess` directly | `CommandFailed` gains `.returncode` and `.output` (captured stdout, if any): `try: sh(...) except CommandFailed as e: rc = e.returncode` | ~4 |
-| helper code isn't hashed: `vivado_reports()` and rvlab's `tools/questasim.py` (vlog/vsim options) can change without making anything stale | `@flow.rule(..., uses=[vivado_reports, questasim])`: the AST-normalized source of each listed function, class or module joins the rule's code hash (the fp; the id is unchanged) | ~10 |
+| helper code isn't hashed: `vivado_reports()` and the project's `tools/questasim.py` (vlog/vsim options) can change without making anything stale | `@flow.rule(..., uses=[vivado_reports, questasim])`: the AST-normalized source of each listed function, class or module joins the rule's code hash (the fp; the id is unchanged) | ~10 |
 
 **Spec changes.** §4.2 adds `uses`. §4.3 adds `optional` for `c.files`. §4.4 adds the
 `CommandFailed` attributes. §8.3 changes the `plan` return value.
@@ -171,7 +170,7 @@ of exactly the rules that list it, and their dependents.
 
 ### E. Machine-readable flow description (priority: should)
 
-**Problem.** rvlab's docs render the whole flow with `.. designflow:: flow`
+**Problem.** The project's docs render the whole flow with `.. designflow:: flow`
 (`pydesignflow.sphinx_ext`). pycrossflow has only the text output of `xflow ls`.
 
 **Change.** `xflow ls --json` (and `flow.describe()`) returns one structure:
@@ -193,7 +192,7 @@ counted against the budget. It isn't part of v0.3.
 
 ### F. Multi-module projects (priority: must)
 
-**Problem.** Splitting the rvlab rewrite into an index (`crossflow.py`: parameter space and
+**Problem.** Splitting the port into an index (`crossflow.py`: parameter space and
 kinds) plus rule modules by area (`rules/*.py`) showed four problems. Each was checked in a
 scratch copy:
 
@@ -205,7 +204,7 @@ scratch copy:
    became n/a with exit code 0.
 3. **`load()` re-executes only the project file.** Rule modules cached by an earlier load
    in the same process don't re-register on the new `Flow`, which affects tests, notebooks
-   and long-running API sessions. Two of rvlab-crossflow's checks failed until the test
+   and long-running API sessions. Two of the port's checks failed until the test
    fixture evicted the modules.
 4. **The project file must be `crossflow.py`.** A package needs a one-line shim.
    (pydesignflow accepts `flow/__init__.py`.)
@@ -250,7 +249,7 @@ The "upgrading from 0.2" note gives two options:
 
 These are in the backlog, mostly from DECISIONS.md under "Proposed":
 
-- persistent file-hash cache: a full-matrix dry run of rvlab takes 1.7 s, so there is no need
+- persistent file-hash cache: a full-matrix dry run of the port takes 1.7 s, so there is no need
   yet;
 - `--fail-fast`;
 - fair scheduling without backfill starvation;
@@ -276,7 +275,7 @@ Each milestone ends with its tests green and a commit, as in v0.2.
 2. **M2 API fixes and multi-module projects (D, F).**
 3. **M3 Actions (A).**
 4. **M4 Describe (E).**
-5. **M5 Port and acceptance.** Move rvlab-crossflow to v0.3:
+5. **M5 Port and acceptance.** Move the port to v0.3:
    - turn `crossflow.py` plus `rules/` into a package: `crossflow/__init__.py` as the index,
      with the area modules beside it;
    - drop the `rules.rule()` naming wrapper and the test fixture's module eviction;
@@ -286,7 +285,7 @@ Each milestone ends with its tests green and a commit, as in v0.2.
    - `lint` uses `CommandFailed.returncode`;
    - the `files()` helper uses `optional=` and drops `normpath`;
    - the Vivado/Questa/XSim launchers go through `logged()`, via one-line subclasses in
-     `crossflow.py`, so rvlab's tools stay unchanged;
+     `crossflow.py`, so the project's tools stay unchanged;
    - `syn`, `pnr`, `questa_lib` and the sim rules declare `uses=`.
 
    Acceptance:
@@ -294,7 +293,7 @@ Each milestone ends with its tests green and a commit, as in v0.2.
    - `xflow do sim sw=minimal --dry` and `xflow do program --dry` show the expected plans;
    - the notcl output test passes;
    - Ctrl+C exits with 130;
-   - editing `../rvlab/flow/tools/questasim.py` (on a copy) makes exactly the QuestaSim
+   - editing the project's `flow/tools/questasim.py` (on a copy) makes exactly the QuestaSim
      library and simulation steps stale;
    - COMPARISON.md is updated with the new sizes.
 6. **M6 Docs.** Update SPEC.md to v0.3 (sections listed per item), README, and DECISIONS.md.
@@ -316,7 +315,7 @@ Each milestone ends with its tests green and a commit, as in v0.2.
 | trim pass (rendering `ls` from `describe()`, merging `_add_group`/`_add_params` validation, cli table code) | −30 to −60 |
 | **expected v0.3** | **~1915–1945** |
 
-The rvlab port, now split into an index and rule modules (742 lines), should shrink to
+The port, now split into an index and rule modules (742 lines), should shrink to
 about 680:
 
 - `actions.py`'s scaffolding goes away (argument parsing, the one-point check, dry-run

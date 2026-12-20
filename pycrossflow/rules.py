@@ -315,6 +315,16 @@ class Ctx(TrackedView):
             self.paths = list(out)
         return out
 
+    def file(self, path: str) -> Path:
+        """Declare one source file (a path or glob relative to the project root) and return its
+        absolute path; an error unless it matches exactly one file."""
+        found = self.files(path, optional=True)
+        if len(found) != 1:
+            raise FlowError(f"c.file({path!r}): expected one file, found "
+                            + (f"{len(found)}: {', '.join(p.name for p in found[:3])}"
+                               + (", …" if len(found) > 3 else "") if found else "none"))
+        return found[0]
+
     def skip(self, reason: str) -> typing.NoReturn:
         """Raise `NotApplicable(reason)`."""
         raise NotApplicable(reason)

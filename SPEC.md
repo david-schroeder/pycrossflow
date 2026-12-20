@@ -71,7 +71,7 @@ class Sky130(Target):                    # variant "sky130", adds its own field
 - Variant names are snake_case class names (`NexysVideo` → `nexys_video`: insert `_` before an uppercase letter that follows a lowercase letter or digit, then lowercase), or the `name=` keyword, e.g. `class PicoRV32(Cpu, name="picorv32")`. Duplicate names in a group are an error.
 - At most one variant per group has `default=True`. If a group has no default and no selection, reading any of its fields, or using one of its classes in `when`, is an error ("no variant of `cpu` selected").
 - Variants can subclass variants (`class NexysVideoSlow(NexysVideo)`) to make variants of variants.
-- `Target.variant(name, base=None, **values)` creates a variant programmatically, e.g. from a board list kept in a TOML file.
+- `Target.variant(name, base=None, *, default=False, **values)` creates a variant programmatically, e.g. from a board list kept in a TOML file or a project's registry of programs; `default=True` makes it the group's default. Its class name is the variant name in CamelCase (`rv32ui-add` → `Rv32uiAdd`). Fields called `name`, `base` or `default` can't be given this way.
 - Reserved: the class attribute `implies` (§3.4) and the class keywords `name`, `default`, `abstract`. Field names must not start with `_`.
 
 ### 3.2 Params
@@ -170,6 +170,7 @@ def implement(c):
 | `c.need(Kind, overrides=None, /, *, optional=False, **groups)` | declare a dep at the current point + overrides; returns a `Dep` typed as `Kind`. `**groups` is sugar for selecting variants (`cpu="picorv32"`). With `optional=True`, returns `None` instead of propagating `NotApplicable` |
 | `c.value(Kind, overrides=None, /, **groups)` | like `need`, but blocks until the artifact is built and returns it (dynamic dependency, §4.7) |
 | `c.files(*globs, optional=False)` | declare source files (globs relative to the project root); returns a sorted `list[Path]` of normalized absolute paths. Patterns go into the id, contents into the fp. Warns if a pattern matches nothing, unless `optional=True` |
+| `c.file(path)` | declare one source file (a path or glob relative to the project root) and return its absolute `Path`; a `FlowError` during plan unless it matches exactly one file. For constraint files, pinouts and other single files named by config |
 | `c.skip(reason)` | raise `NotApplicable` |
 
 Plan must be a deterministic function of its tracked reads, its declared files and the values returned by `c.value`. It returns the run callable.
@@ -186,6 +187,8 @@ Helpers:
 - `sh(cmd, *, cwd=None, env=None, capture=False)` runs a subprocess. `cmd` items may be `str` or `Path`. It tees the command and its output into the current job's `out/crossflow.log` (found via a contextvar), raises `CommandFailed` on a nonzero exit, and returns stdout when `capture=True`. `CommandFailed` carries `.returncode` and `.output` (the captured stdout, or None), so a nonzero exit can be data: `try: sh(...) except CommandFailed as e: rc = e.returncode`.
 - `logged(cmd) -> list[str]` wraps a command line so that, inside a job, the process's stdout and stderr are appended to the job's `crossflow.log`. It is for launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. Outside a job it returns the command unchanged.
 - `job_log() -> Path | None` is the current job's log, for Python code that writes to it.
+- What Python code in run prints (`print()`, `sys.stdout`, `sys.stderr`) goes to the job's `crossflow.log` as well: once a job has run, `sys.stdout` and `sys.stderr` are wrappers that write to the current job's log inside a job and pass through elsewhere. So tool wrappers can just `print()` and stay usable without pycrossflow. Threads that run starts itself don't inherit the job (a `contextvars` value), and neither do `logging` handlers created with a reference to the old stream.
+- `tool_version(*cmd) -> str` (in `helpers.py`, outside the core) is the first non-empty line `cmd` prints, or `"missing"` if it can't run or prints nothing: for the derived values of a tools params class (§9.6). Cached per process; `load()` clears the cache.
 
 ### 4.5 Rule selection
 To produce a kind at a point, evaluate `when` for every rule producing that kind:
@@ -234,7 +237,7 @@ def program(c):
 ### 5.3 Status and policy
 | status | condition |
 |---|---|
-| fresh | an entry with exactly this (id, fp) exists |
+| fresh | an entry with exactly this (id, fp) exists, and its inputs didn't change while it was built (§5.5) |
 | outdated | the latest entry for this id has the same files and dep fps, and only the rule code hash differs |
 | stale | entries for this id exist, but none with this fp, and it isn't outdated |
 | missing | no entry for this id, or the stored result no longer matches its kind's fields |
@@ -254,10 +257,19 @@ Changing a kind's fields doesn't change ids. A stored result is loaded with the 
 ### 5.4 Hashing
 Canonical JSON (sorted keys, compact separators, tuples as lists), hashed with SHA-256, hex truncated to 20 characters.
 
+### 5.5 Inputs edited during a build
+An fp is computed from the files' contents before the build, but the tool reads them while it runs, and a dep's artifact can point at sources (a file list) that a long build reads minutes later. So after run returns, the files of the node's fp are hashed again: its declared files and those of all its deps, transitively. Unchanged files cost a `stat` (hashes are cached by `(path, size, mtime_ns)`). If any changed, the build may be of either version:
+- It is committed in place as usual, with the marker file `inputs-changed` (written before `result.json`) and `inputs_changed` (the files) and `changed_key` in `meta.json`. A warning names the files.
+- It is never fresh, and never outdated: it counts as stale. A sticky rule (or `--stale=reuse`) reuses it with a warning; otherwise the next run rebuilds it, in place if the files are back to what its fp says.
+- Dependents' fps use its `changed_key`, unique to that build, instead of its fp (meta deps record it as `key`). So what was built on it stays fresh while it is reused, and becomes stale once it is rebuilt at the same fp.
+
+Files added during a build that match a glob, and files a tool reads that no rule declares, aren't covered.
+
 ## 6. Store
 ```
 build/                       # or $CROSSFLOW_STORE (shareable between checkouts/users); .crossflow/ before 0.4
   store/<id>/<fp>/           # out dir: rule outputs + result.json + meta.json + crossflow.log
+                             #   (+ inputs-changed: built while its inputs changed, §5.5)
   store/<id>/latest          # fp of the most recent completed build (written atomically)
   store/<id>/.lock
   failed/<kind>-<id>-<ts>/   # failed builds are moved here for debugging
@@ -268,21 +280,21 @@ build/                       # or $CROSSFLOW_STORE (shareable between checkouts/
 - Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
 - Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
 - `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to the project root (`root:`), or else as absolute paths (`abs:`).
-- `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp), the point recipe that first produced the artifact, timing, host, pycrossflow version.
+- `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp, and `key` for a dep built while its inputs changed), the point recipe that first produced the artifact, timing, host, pycrossflow version; for a build whose inputs changed while it ran, also `inputs_changed` and `changed_key` (§5.5).
 - `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/` and `work/`.
 
 ## 7. Execution
 - **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.
 - **Executor.** A thread pool. A job starts when its resource demands fit within the capacities given to `Flow(resources=...)`; `-j N` sets `cpu`. A demand larger than the capacity is clamped, so the job runs alone, and a warning is printed.
 - **Keep going** by default: independent work continues after a failure. A summary is printed at the end, with exit code 1 on any failure. A failure also prints the last 20 lines of the job's `crossflow.log`.
-- **Output.** Progress, warnings and summaries go to stderr. While jobs run, the CLI points file descriptor 1 at stderr, so output from tools or libraries can never mix into result tables or `--json`.
+- **Output.** Progress, warnings and summaries go to stderr. While jobs run, the CLI points file descriptor 1 at stderr, so output from tools or libraries can never mix into result tables or `--json`. What Python code prints inside a job goes to its `crossflow.log` (§4.4); pycrossflow's own messages still go to the terminal.
 - **Interrupts.** Ctrl+C ends the CLI with exit code 130 and a one-line message. Unfinished out dirs have no `result.json` and are rebuilt next time.
 - The executor is an internal interface (`submit(job) -> Future`), so Slurm or remote backends can be added later. v1 ships local execution only.
 
 ## 8. Interfaces
 
 ### 8.1 Project file
-The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__init__.py`). It is found by walking up from the current directory (the nearest wins), or given with `-f PATH`. It is imported as module `crossflow` and must define a module-level `flow = Flow(...)`. The project root is the directory containing it.
+The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__init__.py`). It is found by walking up from the current directory (the nearest wins), or given with `-f PATH`. It is imported as module `crossflow` and must define a module-level `flow = Flow(...)`. The project root is the directory containing it. `flow.root` is that directory already while the project imports: `Flow()` takes the folder its caller's top-level package is in (for `crossflow/`, its parent), or the caller's own folder if it isn't in a package.
 - A package's submodules are all imported when it loads, so rules and actions can live in modules by area without an import list.
 - `load()` first evicts the modules the previous `load()` imported, except those from the Python installation (stdlib, site-packages), so loading again in one process sees edits and environment changes.
 
@@ -339,6 +351,7 @@ pycrossflow/rules.py      Artifact, rule registration, selection, plan context, 
 pycrossflow/engine.py     planning, ids/fps, policy, scheduler, sh
 pycrossflow/store.py      layout, locks, (de)serialization, gc
 pycrossflow/flow.py       Flow object, project loading, Python API
+pycrossflow/helpers.py    helpers for project code the core doesn't use (tool_version)
 pycrossflow/cli.py        argparse front end (entry point `xflow`)
 tests/  examples/cpu_sweep/
 ```
@@ -368,14 +381,14 @@ A sweep is a request over many points. An aggregation is an ordinary rule that `
 Timing closure, seed sweeps, BMC depth escalation and design-space exploration are each a rule whose plan loops over `c.value()` and decides.
 
 ### 9.6 Tool versions, seeds, hints
-Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a property for the binary path. A tool upgrade then changes exactly the ids of the rules that use that tool. Seeds are ordinary params fields. Threads and verbosity are read with `c.peek`.
+Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a property for the binary path. A tool upgrade then changes exactly the ids of the rules that use that tool. To follow whatever is installed instead, make the version a derived value that asks the tool: `@property def questa(self): return tool_version("vsim", "-version")`. A rule that reads it, even as a bare `c[Tools].questa`, gets a new id when the tool changes. Seeds are ordinary params fields. Threads and verbosity are read with `c.peek`.
 
 ### 9.7 From pydesignflow
 | pydesignflow | pycrossflow |
 |---|---|
 | `Flow` object | `Flow` object |
 | Block class | variant classes of a group (what a component is) + rules (what can be made from it) |
-| Block instance name (`systb_student`) | point (`tb=sys sw.prog=student`) |
+| Block instance name (`systb_hello`) | point (`tb=sys sw.prog=hello`) |
 | task method | rule function producing an artifact kind |
 | `requires={'syn': '.synthesize'}` | `c.need(Netlist)` |
 | `Result` object | `Artifact` subclass with declared fields |
@@ -640,7 +653,7 @@ Acceptance:
 Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throughout, and docstrings on every public class and function. The core stays at ≤ ~2050 lines, excluding tests and examples. When in doubt, leave it out and note it in DECISIONS.md.
 
 ## 14. Changes in v0.3
-v0.3 addresses what porting the RISC-V Lab flow to v0.2 exposed (`PLAN-v0.3.md`):
+v0.3 addresses what porting an existing FPGA project's flow to v0.2 exposed (`PLAN-v0.3.md`):
 
 - actions, rules without an artifact (§4.8): `@flow.action`, `xflow do`, `flow.do()`;
 - tool output: `logged()` and `job_log()` (§4.4); results-only stdout, failure log tails, exit 130 on Ctrl+C (§7);

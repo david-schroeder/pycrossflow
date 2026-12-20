@@ -23,6 +23,7 @@ def write_json(path: Path, data: Any) -> None:
     os.replace(tmp, path)
 
 
+CHANGED = "inputs-changed"   # marks an entry built while its inputs changed
 DEFAULT_DIR = "build"     # the store's folder in a project (CROSSFLOW_STORE overrides it)
 OLD_DIR = ".crossflow"    # before 0.4; a project that still has one gets a warning
 _warned: set[Path] = set()
@@ -47,6 +48,10 @@ class Store:
     def complete(self, id: str) -> set[str]:
         """fps of the completed entries (those with result.json) of `id`."""
         return {p.parent.name for p in (self.dir / id).glob("*/result.json")}
+
+    def changed(self, id: str) -> set[str]:
+        """fps of the entries of `id` built while their inputs changed: never fresh."""
+        return {p.parent.name for p in (self.dir / id).glob(f"*/{CHANGED}")}
 
     def latest(self, id: str) -> str | None:
         """fp of the most recent completed build of `id`."""
@@ -143,9 +148,14 @@ class Store:
             "id": node.id, "fp": node.fp, "rule": node.rule.name, "kind": node.kind._xf_kind,
             "version": node.rule.version, "code": node.rule.code, "reads": node.reads,
             "globs": node.globs, "files": node.file_hashes,
-            "deps": [{"kind": d.kind._xf_kind, "id": d.id, "fp": d.chosen_fp} for d in node.deps],
+            "deps": [{"kind": d.kind._xf_kind, "id": d.id, "fp": d.chosen_fp,
+                      **({"key": d.key} if d.changed_key else {})} for d in node.deps],
             "point": node.point.recipe(), "start": t0, "seconds": round(time.time() - t0, 3),
-            "host": socket.gethostname(), "pycrossflow": VERSION})
+            "host": socket.gethostname(), "pycrossflow": VERSION,
+            **({"inputs_changed": node.inputs_changed, "changed_key": node.changed_key}
+               if node.changed_key else {})})
+        if node.changed_key:   # before result.json, so that no process ever sees it as fresh
+            (out / CHANGED).touch()
         if isinstance(result, Outcome):
             res: dict[str, Any] = {"__infeasible__": result.reason}
         else:

@@ -228,7 +228,7 @@ earlier number is given.
 66. **`load()` evicts the modules the previous `load()` imported,** except those from the
     Python installation (stdlib, site-packages). The plan said "every module under the
     project root", but that would also evict a `.venv` inside the project, or pytest's
-    `conftest`. This rule also reloads helper packages outside the root, such as rvlab's
+    `conftest`. This rule also reloads helper packages outside the root, such as a project's
     `tools/`. (Supersedes 51.)
 67. **Package projects.** In one directory, `crossflow.py` is checked before
     `crossflow/__init__.py`. Walking up, the nearest project wins. The project root is the
@@ -407,6 +407,57 @@ earlier number is given.
       fetches Node on first run), so the core's test deps stay pytest only.
     - Only the API is in scope: mypy on the package's own source still reports internals
       (dynamic `_xf_*` attributes and the like).
+
+## Helpers that projects kept writing
+
+Boilerplate that projects on pycrossflow wrote for themselves, sometimes identically.
+
+88. **`Group.variant(..., default=True)`.** Projects turn a registry (programs, boards,
+    testbenches) into variants and wrote their own copy of `variant()` only to mark the first
+    one the default. The keyword is keyword-only, like `base`, so a field called `default`
+    (or `name`, `base`) can't be set through `variant()`; class syntax still can. `-` in a
+    variant name also splits the CamelCase class name (`rv32ui-add` → `Rv32uiAdd`).
+89. **What Python code prints in a job goes to its log.** Projects wrote a `note()` that wrote to
+    `job_log()` or printed, and code that forgot it (a pin check's report) printed between
+    other jobs' progress. The first build in a process wraps `sys.stdout` and `sys.stderr`.
+    The wrapper writes to the log of the job on the current context, opening it per write,
+    and passes through everywhere else; it stays installed. `say()` writes past it, so
+    pycrossflow's own messages (a failure's tail included) stay on the terminal. Not covered:
+    threads that a run starts, which don't inherit the context; `logging` handlers holding
+    the old stream; `sys.stdout.buffer`.
+90. **`c.file(path)`.** Projects wrote a `one_file()` helper, or `c.files(x)[0]`, which picks the
+    first of several or fails with an `IndexError`. A path that matches nothing, or several
+    files, is a `FlowError` during plan, naming up to three matches.
+91. **`tool_version(*cmd)`, in `helpers.py`.** Projects probe their tools (`vsim -version`)
+    rather than pin version strings (§9.6), each with a cached "first line it prints" helper.
+    It lives outside the core modules, which don't use it. The exit code is ignored, since
+    some tools print their version and exit nonzero. It is cached per process, because a
+    sweep reads it at every point, and `load()` clears the cache, so a long-running process
+    sees an upgrade once it reloads the project.
+92. **A build whose inputs changed while it ran is kept, in place, but never fresh (§5.5).** A
+    synthesis rule typically reads the RTL for minutes through a sources rule's file list; an
+    edit meanwhile stored a netlist of unknown content under the fp of the old one, which
+    counts as fresh again once the edit is reverted (or the branch switched back). Copying
+    the sources into the store first narrows the window but doesn't close it.
+    - The check covers the files of the node's fp, its deps' included: the files a tool reads
+      usually come through a dep (the sources rule), not the long rule's own globs. Filesets
+      shared by nodes with the same globs are checked once.
+    - Moving the entry to a different fp was tried and dropped: out dirs are never renamed
+      (§6), because EDA tools embed absolute paths in what they write.
+    - Failing the build was the simplest option, but it throws away a long synthesis because
+      a file was saved, where sticky reuse would have kept going.
+    - So the entry stays at its fp with an `inputs-changed` marker (written before
+      `result.json`). Freshness needs the fp and no marker; `_why_not_fresh` never calls a
+      marked latest entry outdated.
+    - Dependents' fps use a key unique to that build (`changed_key`) in place of its fp.
+      Otherwise a later clean build at the same fp (in place) would leave what was built on
+      the changed one fresh. A sticky reuse reads the key back from `meta.json`, so its
+      dependents stay fresh across runs. Builds later in the same run whose fp covers the
+      file are marked too: they may have read the new version.
+93. **`Flow.root` is the project root while the project imports.** It was the folder of the
+    module that made the `Flow`, i.e. `crossflow/` for a package, until `load()` set it, so
+    projects computed their own root. Now it's the folder the caller's top-level package is
+    in (from `__package__`), or the caller's folder for a plain module.
 
 ## Proposed
 

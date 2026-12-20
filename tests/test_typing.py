@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SAMPLE = '''
 from pathlib import Path
-from pycrossflow import Artifact, Axis, Flow, Group, Params, sh
+from pycrossflow import Artifact, Axis, Flow, Group, Params, sh, tool_version
 
 flow = Flow()
 
@@ -31,6 +31,8 @@ class Fpga(Target, abstract=True):
 class Arty(Fpga, default=True, name="arty"):
     pass
 
+Zcu104: type = Fpga.variant("zcu104", default=False)
+
 @flow.config
 class Sw(Params, name="sw"):
     isa: str = Axis("rv32imc", ["rv32i", "rv32imc"])
@@ -41,8 +43,10 @@ class Log(Artifact):
 
 @flow.rule(Log)
 def log(c):
+    xdc: Path = c.file("top.xdc")
+    version: str = tool_version("vivado", "-version")
     def run(out: Path) -> Log:
-        return Log(text=sh(["echo"], capture=True).strip())
+        return Log(text=sh(["echo", xdc, version], capture=True).strip())
     return run
 '''
 BAD = '''

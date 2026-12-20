@@ -242,6 +242,21 @@ def test_programmatic_variant():
     assert cfg.get("target.part") == "xczu7ev" and cfg.get("target.kind") == "fpga"
 
 
+def test_programmatic_variant_can_be_the_default():
+    flow = Flow()
+
+    @flow.config
+    class Sw(Group):
+        dir: str
+        arch: str = "rv32i"
+
+    for i, d in enumerate(["minimal", "hello_world", "rv32ui-add"]):    # e.g. from a registry
+        Sw.variant(d, dir=d, default=i == 0)
+    g = flow.schema().groups["sw"]
+    assert g.default == "minimal" and cfg_of(flow).get("sw.dir") == "minimal"
+    assert [v.cls.__name__ for v in g.variants.values()] == ["Minimal", "HelloWorld", "Rv32uiAdd"]
+
+
 def test_variant_of_variant():
     flow, C = make_flow()
 
