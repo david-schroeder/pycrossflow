@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, quote as _quote, urlparse
 
 from . import cli
 from .config import FlowError, say
-from .engine import Engine, Node, _log
+from .engine import Engine, Node, _log, route_output
 from .flow import Flow, load
 from .rules import Artifact, Blocked, Infeasible, NotApplicable, Outcome, fields, missing_fields
 from .store import Store
@@ -213,7 +213,8 @@ class App:
             work = eng.store.work(action.name)
             job.action_log = work / "action.log"
             job.action_log.touch()
-            token = _log.set(job.action_log)   # logged() and sh() in the action write here
+            route_output()
+            token = _log.set(job.action_log)   # print(), logged() and sh() in the action write here
             try:
                 run(work)
             finally:
