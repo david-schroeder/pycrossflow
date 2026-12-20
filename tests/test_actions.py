@@ -1,4 +1,5 @@
 """v0.3 M3: actions, rules without an artifact."""
+import contextlib
 import re
 import threading
 from pathlib import Path
@@ -117,3 +118,38 @@ def test_cli_do(actions, tmp_path, capsys, monkeypatch):
     assert "\nactions\n" in out and re.search(r"\n    show_cycles  +Print the cycles", out) and re.search(r"\n    program  +Fpga", out)
     assert (tmp_path / "build/work/show_cycles").exists()
     assert main(["gc"]) == 0 and not (tmp_path / "build/work").exists()
+
+
+def test_action_resources_go_to_the_hold(proj, capsys, monkeypatch):
+    flow, ns = proj
+    log = []
+
+    @contextlib.contextmanager
+    def hold(demand, label):
+        log.append(("enter", demand, label))
+        yield
+        log.append(("exit", demand, label))
+    flow.hold = hold
+
+    @flow.action(resources={"vivado": 1})
+    def board(c):
+        bit = c.need(ns.Bitstream)
+        return lambda work: (log.append(("run", None, bit.bit.name)), "programmed")[1]
+
+    @flow.action
+    def look(c):
+        return lambda work: log.append(("run", None, "look"))
+
+    assert flow.do("board", {"impl.seed": 1}) == "programmed"       # what run returns
+    held = [h for h in log if not h[2].startswith(("filelist ", "bitstream "))]   # its deps' builds hold too
+    assert held == [("enter", {"vivado": 1}, "board Point(impl.seed=1)"), ("run", None, "top.bit"),
+                    ("exit", {"vivado": 1}, "board Point(impl.seed=1)")]
+    log.clear()
+    flow.do("look")
+    assert log == [("run", None, "look")]                           # no resources: no hold
+    with pytest.raises(FlowError, match=r"action bad: unknown resource 'vivdo' \(did you mean 'vivado'\?\)"):
+        flow.action(resources={"vivdo": 1}, name="bad")(lambda c: lambda work: None)
+    assert next(a for a in flow.describe()["actions"] if a["name"] == "board")["resources"] == {"vivado": 1}
+    monkeypatch.setattr("pycrossflow.cli.load", lambda path=None: flow)
+    assert main(["ls"]) == 0
+    assert re.search(r"\n    board  +vivado=1\n", capsys.readouterr().out)

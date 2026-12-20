@@ -8,6 +8,7 @@ import itertools
 import os
 import pkgutil
 import sys
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -19,6 +20,8 @@ from .rules import Artifact, Outcome, Rule
 K = TypeVar("K", bound=Artifact)
 C = TypeVar("C", bound=type)
 _loaded: list[str] = []   # project modules imported by the previous load()
+# Flow(hold=): entered around each run with its demand and a label (spec §7)
+Hold = Callable[[dict[str, int], str], AbstractContextManager[Any]]
 
 
 class Plan(list):
@@ -29,10 +32,17 @@ class Plan(list):
 
 
 class Flow:
-    """The project: config classes, artifact kinds, rules and resource capacities."""
+    """The project: config classes, artifact kinds, rules and resource capacities.
 
-    def __init__(self, resources: dict[str, int] | None = None):
+    `hold(demand, label)`, if given, is a context manager entered around each build's run and
+    each action's run whose demand isn't empty, e.g. to share resources between processes (§7).
+    """
+
+    def __init__(self, resources: dict[str, int] | None = None, *, hold: Hold | None = None):
+        if hold is not None and not callable(hold):
+            raise FlowError(f"hold= must be a callable returning a context manager, got {hold!r}")
         self.resources = {"cpu": os.cpu_count() or 1, **(resources or {})}
+        self.hold = hold
         g = sys._getframe(1).f_globals
         caller, package = g.get("__file__"), g.get("__package__") or ""
         # where the caller's top-level package is (crossflow/'s parent), or the caller's folder
@@ -66,9 +76,7 @@ class Flow:
         def deco(fn: Callable) -> Callable:
             r = Rule(fn, kind, when, version, sticky, dict({"cpu": 1} if resources is None else resources),
                      name or fn.__qualname__, uses)
-            for res in r.resources:
-                if res not in self.resources:
-                    raise FlowError(f"rule {r.name}: unknown resource {res!r}{suggest(res, self.resources)}")
+            self._check_resources(f"rule {r.name}", r.resources)
             if any(x.name == r.name for x in self.rules):
                 raise FlowError(f"duplicate rule name {r.name!r} (rules are named after their "
                                 "function; pass name= to tell them apart)")
@@ -82,19 +90,26 @@ class Flow:
         return deco
 
     def action(self, fn: Callable | None = None, *, when: Any = None,
-               name: str | None = None) -> Callable:
+               resources: dict[str, int] | None = None, name: str | None = None) -> Callable:
         """Decorator registering an action: a rule without an artifact (spec §4.8).
 
         Its plan declares deps like a rule's; its `run(work)` runs in the calling thread once
-        they are built, with an empty working directory. Nothing is stored.
+        they are built, with an empty working directory. Nothing is stored. `resources` go to
+        the flow's `hold` only: the executor doesn't schedule actions.
         """
         def deco(fn: Callable) -> Callable:
-            a = Rule(fn, None, when, 0, False, {}, name or fn.__name__)
+            a = Rule(fn, None, when, 0, False, dict(resources or {}), name or fn.__name__)
+            self._check_resources(f"action {a.name}", a.resources)
             if a.name in self.actions:
                 raise FlowError(f"duplicate action name {a.name!r}")
             self.actions[a.name] = a
             return fn
         return deco(fn) if fn else deco
+
+    def _check_resources(self, owner: str, resources: dict[str, int]) -> None:
+        for res in resources:
+            if res not in self.resources:
+                raise FlowError(f"{owner}: unknown resource {res!r}{suggest(res, self.resources)}")
 
     def action_named(self, name: str) -> Rule:
         """The action called `name`."""
@@ -182,8 +197,8 @@ class Flow:
         def rule(r: Rule) -> dict[str, Any]:
             return {"name": r.name, "module": r.fn.__module__, "doc": inspect.getdoc(r.fn) or "",
                     "when": [getattr(w, "__name__", repr(w)) for w in r.when],
-                    **({"kind": r.kind._xf_kind, "sticky": r.sticky, "resources": r.resources}
-                       if r.kind else {})}
+                    **({"kind": r.kind._xf_kind, "sticky": r.sticky} if r.kind else {}),
+                    "resources": r.resources}
         return {
             "groups": {k: {"doc": doc(g.root), "default": g.default,
                            "fields": {key[len(k) + 1:]: tname(t) for key, t in s.types.items()

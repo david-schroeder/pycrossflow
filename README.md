@@ -274,6 +274,20 @@ That's the core. The patterns below are all built from rules and points.
 
   `xflow do program` builds the bitstream if needed, then programs the board;
   `xflow do program --dry` shows what it would build.
+- **Sharing a machine.** `resources` are counted per process. When several `xflow` commands
+  (checkouts, projects) run at once, give `Flow(resources=..., hold=fn)`. `fn(demand, label)`
+  is a context manager around each build and each action that declares `resources`. It can
+  wait for and hold slots in a machine-wide pool:
+
+  ```python
+  flow = Flow(resources={"cpu": 16, "vivado": 1, "board": 1}, hold=slots.hold)
+
+  @flow.action(resources={"board": 1})    # actions declare resources for the hold only
+  def program(c): ...
+  ```
+
+  pycrossflow ships no pool. `flock`ed slot files in a shared directory are one way to
+  build it (spec §7).
 - **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
   `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
   goes to the job's `crossflow.log`. What Python code prints in a job goes there too, so

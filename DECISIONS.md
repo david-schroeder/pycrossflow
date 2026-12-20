@@ -459,6 +459,44 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     projects computed their own root. Now it's the folder the caller's top-level package is
     in (from `__package__`), or the caller's folder for a plain module.
 
+## Sharing resources between processes (0.7)
+
+94. **`Flow(hold=)` is a hook around each run, not a machine-wide pool in the core.** A
+    project ran several `xflow` commands at once, one per git worktree, each counting its
+    `resources` as if it owned the machine. It added a pool of `flock`ed slot files. Without
+    a hook, it replaced `flow.rule` with a version that swapped each `Rule.fn` for a wrapper
+    after registration. That depended on the code hash being taken in `Rule.__init__`, and
+    it missed actions.
+    - The pool itself stays out of the core. Its scope is the machine (other projects, scripts
+      that don't use pycrossflow). Its directory and capacities are machine settings. Its
+      useful extras, such as waiting for free memory or counting what cgroup-capped jobs may
+      still grow into, are Linux policy.
+    - The executor's interface (§7) was the other candidate. A backend replaces scheduling,
+      while the hook only adds admission, which composes with the local capacities.
+95. **Where a build enters it:** under the store lock, after the check for an entry another
+    process just finished, and before the out dir is prepared and `build` is printed. A build
+    waiting for a slot holds only its thread and its local capacities. A build someone else
+    finished takes no slot. The wait isn't counted as build time, and `build` means it
+    started. A `contextlib.ExitStack` in the existing `with` keeps `_build`'s shape.
+96. **The hook gets the declared demand,** not the clamped one: `-j 2` doesn't make an 8-thread
+    tool use fewer cores. It gets a copy, so it can't change the rule's resources. Its
+    `label` is what the `build` line prints, so a pool's status can say which build holds
+    what. A richer argument (the node) was left out: `(demand, label)` takes plain values,
+    and an existing `hold(demand, label)` context manager fits without an adapter.
+97. **An empty demand skips the hook.** `resources={}` (an aggregation, an action that
+    declares nothing) runs as before. A hook that reads "no demand" as "one cpu" then doesn't
+    put a slot on every GUI action.
+98. **Actions take `resources=`,** default `{}`, checked against `Flow(resources=...)` like
+    a rule's. The executor still doesn't schedule actions: they run in the calling thread
+    after their deps, when nothing else in the invocation is running. So their demand reaches
+    only the hook and `xflow ls`, for example a board that several processes share.
+    `Engine.action` returns `run` wrapped, so `xflow do`, `flow.do()` and any other caller
+    get the hold.
+99. **A hook that raises fails the build** with `hold raised ...`, printed like a run's
+    failure, and blocks its dependents. Nothing was prepared, so nothing goes to `failed/`.
+    If its exit raises after a successful run, the job reports a failure, but the entry was
+    committed, so the next run uses it.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).

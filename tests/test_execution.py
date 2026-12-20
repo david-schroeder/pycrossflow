@@ -1,4 +1,6 @@
 """M4: resource-aware execution, sh and logging, keep-going, failed/, dynamic deps."""
+import contextlib
+import re
 import sys
 import threading
 import time
@@ -6,7 +8,7 @@ import time
 import pytest
 
 import pycrossflow
-from pycrossflow import Artifact, CommandFailed, Flow, Outcome, Params, sh
+from pycrossflow import Artifact, CommandFailed, Flow, FlowError, Outcome, Params, sh
 from pycrossflow.engine import Engine
 
 
@@ -126,6 +128,103 @@ def test_oversized_demand_clamped_runs_alone(tmp_path, capsys):
     flow.sweep(kinds[0], {"p.i": [1, 2]})
     assert peak["cpu"] == 5  # declared demand 5 each: never two at once (that would be 10)
     assert capsys.readouterr().err.count("demand cpu=5 exceeds capacity 2; clamped") == 1
+
+
+def recording_hold(log, fail=None):
+    """A `Flow(hold=)` that logs ("enter"/"exit", demand, label); raises for labels starting with `fail`."""
+    @contextlib.contextmanager
+    def hold(demand, label):
+        if fail and label.startswith(fail):
+            raise RuntimeError("pool unusable")
+        log.append(("enter", demand, label))
+        try:
+            yield
+        finally:
+            log.append(("exit", demand, label))
+    return hold
+
+
+def test_hold_wraps_each_build_with_its_declared_demand(tmp_path):
+    log = []
+    flow = Flow(resources={"cpu": 2, "lic": 1}, hold=recording_hold(log))
+    flow.root = tmp_path
+    inside = {}
+
+    @flow.config
+    class P(Params):
+        i: int = 0
+
+    class Big(Artifact):
+        i: int
+
+    class Small(Artifact):
+        i: int
+
+    class Top(Artifact):
+        n: int
+
+    @flow.rule(Big, resources={"cpu": 4, "lic": 1})     # above the local capacity: clamped there only
+    def big(c):
+        i = c["p.i"]
+
+        def run(out):
+            inside["big"] = [e for e, _, label in log if label.startswith("big ")] == ["enter"]
+            return Big(i=i)
+        return run
+
+    @flow.rule(Small)
+    def small(c):
+        i = c["p.i"]
+        return lambda out: Small(i=i)
+
+    @flow.rule(Top, resources={})
+    def top(c):
+        b, s = c.need(Big), c.need(Small)
+        return lambda out: Top(n=b.i + s.i)
+
+    flow.plan(Top, {"p.i": 1})
+    assert log == []                                    # a dry run holds nothing
+    assert flow.get(Top, {"p.i": 1}).n == 2
+    assert inside == {"big": True}                      # the run happens inside the hold
+    held = sorted(((e, d, label.split()[0]) for e, d, label in log), key=lambda h: (h[0], h[2]))
+    assert held == [("enter", {"cpu": 4, "lic": 1}, "big"), ("enter", {"cpu": 1}, "small"),
+                    ("exit", {"cpu": 4, "lic": 1}, "big"), ("exit", {"cpu": 1}, "small")]   # not top: no demand
+    label = next(label for _, _, label in log if label.startswith("big "))
+    assert re.fullmatch(r"big [0-9a-f]{12} Point\(p\.i=1\)", label)
+    log.clear()
+    flow.get(Top, {"p.i": 1})
+    assert log == []                                    # fresh results hold nothing
+
+
+def test_hold_can_limit_below_the_local_capacity(tmp_path):
+    flow, kinds, peak = counting_flow(tmp_path, {"cpu": 4, "lic": 4}, [{"cpu": 1, "lic": 1}])
+    pool = threading.BoundedSemaphore(1)                # what other processes leave of `lic`
+
+    @contextlib.contextmanager
+    def hold(demand, label):
+        with pool:
+            yield
+    flow.hold = hold
+    flow.sweep(kinds[0], {"p.i": list(range(6))})
+    assert peak["lic"] == 1
+
+
+def test_a_hold_that_raises_fails_the_build_and_blocks_dependents(proj, tmp_path, capsys):
+    flow, ns = proj
+    log = []
+    flow.hold = recording_hold(log, fail="filelist ")
+    rows = dict((p.sel.get("exec", "verilator"), r) for p, r in flow.sweep(ns.Cycles, {"exec": "*"}))
+    assert rows["iss"].cycles > 0                       # independent work continued
+    assert rows["verilator"].status == "blocked" and "hold raised RuntimeError: pool unusable" in rows["verilator"].reason
+    assert re.search(r"FAILED filelist [0-9a-f]{12}: hold raised RuntimeError: pool unusable", capsys.readouterr().err)
+    assert ns.calls["filelist"] == 0 and not (tmp_path / "build/failed").exists()   # nothing was prepared
+    assert sorted((label.split()[0], e) for e, _, label in log) == [
+        (k, e) for k in ("cycles", "elf", "simulator") for e in ("enter", "exit")]   # labels name the kind
+
+
+def test_hold_must_be_callable():
+    with pytest.raises(FlowError, match="hold= must be a callable returning a context manager"):
+        Flow(hold=threading.Lock())   # type: ignore[arg-type]
 
 
 def test_failure_blocks_only_dependents(proj, tmp_path):

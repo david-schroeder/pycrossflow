@@ -156,7 +156,7 @@ def implement(c):
 | when | applicability: a variant class (the rule applies when the selected variant of that class's group is that class or a subclass of it), a callable on an untracked config view, or a list of these that must all hold. Exceptions propagate |
 | version | bump to force a new identity, e.g. after changing a helper function |
 | sticky | stale entries are reused with a warning unless a rebuild is asked for (§5.3) |
-| resources | demands for the scheduler; default `{"cpu": 1}` |
+| resources | demands for the scheduler, and for the flow's `hold` (§7); default `{"cpu": 1}` |
 | name | stable rule name; default: the function's `__qualname__` (not its module, so moving a rule between modules keeps its id) |
 | uses | functions, classes or modules the rule's run calls; their source joins the rule's code hash (§5.2) |
 
@@ -222,7 +222,8 @@ def program(c):
     return run
 ```
 - Planning works exactly as for rules, including `when`, n/a reasons, sealing and `c.value()`.
-- `xflow do NAME [ASSIGN ...]` and `flow.do(name, overrides)` take exactly one point. They build the deps with the normal engine and policy, then call `run(work)` in the calling (main) thread, with the terminal: interactive tools work. `run` isn't resource-scheduled.
+- `xflow do NAME [ASSIGN ...]` and `flow.do(name, overrides)` take exactly one point. They build the deps with the normal engine and policy, then call `run(work)` in the calling (main) thread, with the terminal: interactive tools work. The executor doesn't schedule `run`.
+- `@flow.action(resources={"board": 1})` declares what `run` needs (default: nothing). The names must be declared in `Flow(resources=...)`, as for rules. The demand goes only to the flow's `hold` (§7), which is entered around `run`, so an action can wait for a board that other processes share.
 - Nothing is stored or hashed. `flow.do` returns what `run` returns. An n/a, infeasible or blocked action doesn't run.
 - Actions can't be dependencies: `c.need()` of an action name is an error.
 
@@ -286,6 +287,12 @@ build/                       # or $CROSSFLOW_STORE (shareable between checkouts/
 ## 7. Execution
 - **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.
 - **Executor.** A thread pool. A job starts when its resource demands fit within the capacities given to `Flow(resources=...)`; `-j N` sets `cpu`. A demand larger than the capacity is clamped, so the job runs alone, and a warning is printed.
+- **Hold.** The capacities are per process. To share resources between processes (several `xflow` commands, checkouts or projects on one machine), give `Flow(resources=..., hold=fn)`. `fn(demand, label)` returns a context manager. pycrossflow enters it around each build the executor started and around each action's `run`, whenever the demand isn't empty.
+  - `demand` is a copy of the rule's or action's declared `resources`, not clamped to the local capacity. `label` names the job as the `build` line does (`kind id12 Point(...)`, or `action Point(...)` for an action).
+  - A build enters it under its store lock, once it knows it must build: after the check for an entry another process just finished, and before its out dir is prepared and `build` is printed. The time spent waiting isn't part of the build's time. Fresh and reused results, and dry runs, never enter it.
+  - It may block until the resources are free, and it holds them until the run returns, whether or not the run failed. While a build waits, it still counts against the process's own capacities. Executor threads call it concurrently, so it must be thread-safe.
+  - If entering it raises, the build fails (`hold raised ...`), its dependents are blocked and independent work continues; an action raises.
+  - pycrossflow ships no pool. One example is a set of `flock`ed slot files in a shared directory: the kernel drops the locks of a process that dies, so no slot leaks.
 - **Keep going** by default: independent work continues after a failure. A summary is printed at the end, with exit code 1 on any failure. A failure also prints the last 20 lines of the job's `crossflow.log`.
 - **Output.** Progress, warnings and summaries go to stderr. While jobs run, the CLI points file descriptor 1 at stderr, so output from tools or libraries can never mix into result tables or `--json`. What Python code prints inside a job goes to its `crossflow.log` (§4.4); pycrossflow's own messages still go to the terminal.
 - **Interrupts.** Ctrl+C ends the CLI with exit code 130 and a one-line message. Unfinished out dirs have no `result.json` and are rebuilt next time.

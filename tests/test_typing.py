@@ -16,10 +16,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 SAMPLE = '''
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
 from pycrossflow import Artifact, Axis, Flow, Group, Params, sh, tool_version
 
-flow = Flow()
+@contextlib.contextmanager
+def hold(demand: dict[str, int], label: str) -> Iterator[None]:
+    yield
+
+flow = Flow({"cpu": 4, "board": 1}, hold=hold)
 
 @flow.config
 class Target(Group):
@@ -47,6 +53,13 @@ def log(c):
     version: str = tool_version("vivado", "-version")
     def run(out: Path) -> Log:
         return Log(text=sh(["echo", xdc, version], capture=True).strip())
+    return run
+
+@flow.action(resources={"board": 1})
+def program(c):
+    text: str = c.need(Log).text
+    def run(work: Path) -> None:
+        print(text)
     return run
 '''
 BAD = '''

@@ -1,6 +1,7 @@
 """Planning, ids and fps, freshness policy, the resource-aware executor and `sh()`."""
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import glob
 import hashlib
@@ -321,7 +322,16 @@ class Engine:
             if isinstance(r, Outcome) and r.status != "pending":
                 raise (Infeasible if r.status == "infeasible" else Blocked)(
                     f"{d.name} {r.status}: {r.reason}")
-        return run
+
+        def held(work: Path) -> Any:
+            with self._hold(action.resources, f"{action.name} {point}"):
+                return run(work)
+        return held
+
+    def _hold(self, demand: dict[str, int], label: str) -> contextlib.AbstractContextManager[Any]:
+        """The flow's `hold` for a run's declared demand; nothing without one or for no demand."""
+        hold = self.flow.hold
+        return hold(dict(demand), label) if hold and demand else contextlib.nullcontext()
 
     def wait(self, node: Node) -> Artifact:
         """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""
@@ -477,13 +487,18 @@ class Engine:
 
     def _build(self, node: Node) -> Artifact | Outcome:
         try:
-            with self.store.lock(node.id):
+            with self.store.lock(node.id), contextlib.ExitStack() as held:
                 if node.kind._xf_kind not in self.force and \
                         node.fp in self.store.complete(node.id) - self.store.changed(node.id):
                     r = self.store.load(node.kind, node.id, node.fp)  # built by another process
                     if r is not None:
                         node.action = "use"
                         return r
+                try:   # the flow's hold (§7): may wait for resources other processes share
+                    held.enter_context(self._hold(node.rule.resources, f"{node.name} {node.point}"))
+                except Exception as e:
+                    say(f"FAILED {node.name}: hold raised {type(e).__name__}: {e}")
+                    return Outcome("failed", f"hold raised {type(e).__name__}: {e}")
                 out = self.store.prepare(node.id, node.fp)  # type: ignore[arg-type]
                 say(f"build {node.name} {node.point}")
                 (out / "crossflow.log").touch()

@@ -492,9 +492,10 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
             rows += [[(r["name"], "label"), (r["kind"], "value"), (", ".join(r["when"]), "dim"),
                       ("sticky", "value") if r["sticky"] else "", (res(r), "dim"), (first(r["doc"]), "dim")]
                      if title == "rules" else
-                     [(r["name"], "label"), (", ".join(r["when"]), "dim"), (first(r["doc"]), "dim")] for r in rs]
+                     [(r["name"], "label"), (", ".join(r["when"]), "dim"), (res(r), "dim"), (first(r["doc"]), "dim")]
+                     for r in rs]
         print(term.table(rows, header=["rule", "makes", "when", "", "resources", "about"] if title == "rules"
-                         else ["action", "when", "about"], indent=4))
+                         else ["action", "when", "resources", "about"], indent=4))
     print(term.head("resources") + "  " + "  ".join(f"{term.style(k, 'label')}={term.style(str(v), 'value')}"
                                                     for k, v in d["resources"].items()))
     return 0
