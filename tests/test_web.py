@@ -67,6 +67,7 @@ def hello(c):
     e = c.need(Elf)
     def run(work):
         sh(["echo", "hello", e.elf])
+        print("printed by the action")
     return run
 '''
 
@@ -174,6 +175,7 @@ def test_live_status_and_action_log(app):
     job = wait(app, app.command("do hello sw.bench=coremark")["job"])
     assert job.status == "done" and job.action_log.name == "action.log"
     assert "hello" in app.log(None, str(job.n), 0)["text"]
+    assert "printed by the action" in app.log(None, str(job.n), 0)["text"]
     with pytest.raises(FlowError, match="an action takes one point, got 3"):
         app.command("do hello sw.bench=*")
 
