@@ -408,7 +408,7 @@ earlier number is given.
     - Only the API is in scope: mypy on the package's own source still reports internals
       (dynamic `_xf_*` attributes and the like).
 
-## Helpers that projects kept writing
+## Helpers that projects kept writing (0.6)
 
 Boilerplate that projects on pycrossflow wrote for themselves, sometimes identically.
 

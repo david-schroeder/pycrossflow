@@ -347,6 +347,20 @@ whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is k
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
 
+## Upgrading from 0.5
+
+0.6 adds helpers projects used to write themselves (`Group.variant(..., default=True)`,
+`c.file()`, `tool_version()`). Nothing needs doing, but expect:
+
+- **Python output in a job goes to its log.** `print()` and `sys.stderr` inside a run now
+  land in the job's `crossflow.log`, like `sh()` output, instead of on the terminal. A
+  `note()`-style helper that wrote to `job_log()` can become a plain `print()`.
+- **Builds whose inputs changed while they ran are kept as stale.** They get an
+  `inputs-changed` marker and a warning, and are rebuilt next time (sticky rules reuse
+  them with a warning). This covers the files of their deps too.
+- **`flow.root` is right while the project imports.** In a `crossflow/` package it used to
+  be `crossflow/` itself until `load()` finished; a hand-computed project root can go.
+
 ## Upgrading from 0.4
 
 0.5 tells code changes apart from input changes. Nothing needs doing, but expect:
