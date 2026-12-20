@@ -1,7 +1,7 @@
 {
   "name": "pycrossflow-webui",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Optional web UI for pycrossflow (xflow web). Built into ../pycrossflow/webui/.",
   "type": "module",
   "scripts": {
