@@ -4,6 +4,10 @@ These are the judgment calls made while implementing SPEC.md v0.2. Where the spe
 ambiguous, the simplest option consistent with §1 was chosen. Things that seemed missing
 but weren't built are listed under [Proposed](#proposed).
 
+Decisions are numbered in order and never renumbered. The optional web UI, on the `webui`
+branch, numbers its own W1, W2, …: a plain number is always one of these, a W-number
+always the web UI's, however many decisions either side adds.
+
 ## Configuration (§3)
 
 1. **A group root is not a variant.** Only its subclasses are variants. `default=` or
