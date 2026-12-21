@@ -361,6 +361,19 @@ whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is k
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
 
+## Upgrading from 0.6
+
+0.7 lets processes share resources. Nothing needs doing; if you use it, expect:
+
+- **`Flow(hold=fn)` wraps each build and action.** `fn(demand, label)` is a context
+  manager, entered with the declared `resources` whenever they aren't empty (spec §7). A
+  project that wrapped rule plans itself to hold slots (by replacing `flow.rule`, or
+  swapping `rule.fn`) can pass its pool's `hold` instead. Builds then enter it before their
+  out dir and `build` line, so the time waiting for a slot isn't counted as build time.
+- **Actions take `resources=`.** They reach only the hook and `xflow ls` (a new column).
+  The executor still runs actions in the calling thread, after their deps.
+- **`describe()` gives every action a `resources` entry** (`{}` when none are declared).
+
 ## Upgrading from 0.5
 
 0.6 adds helpers projects used to write themselves (`Group.variant(..., default=True)`,
