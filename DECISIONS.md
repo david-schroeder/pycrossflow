@@ -500,6 +500,16 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     failure, and blocks its dependents. Nothing was prepared, so nothing goes to `failed/`.
     If its exit raises after a successful run, the job reports a failure, but the entry was
     committed, so the next run uses it.
+100. **MIT license, and 1.0.** pycrossflow is a library that projects import, so a copyleft
+    license would raise the question of whether a `crossflow.py` is a derived work; MIT
+    doesn't, and matches what the web UI bundles (Preact, dagre: MIT). Apache-2.0 was the
+    alternative, for its patent grant.
+    - **The package says so:** `license = "MIT"` (an SPDX expression, PEP 639, which needs
+      setuptools 77) and `license-files`, so wheels carry `LICENSE` and `License-Expression`.
+    - **Nothing to pass on from the core:** it uses the standard library only. Test and build
+      tools (pytest, notcl, pyright, mypy, TypeScript, Vite) aren't distributed.
+    - **Semantic versioning from 1.0:** a change that needs users to act bumps the major
+      version; until 1.0 the minor version did that (84, 85).
 
 ## Proposed
 

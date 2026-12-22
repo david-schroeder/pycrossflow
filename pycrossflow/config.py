@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 from typing import Any, Callable, TypeVar, overload
 
 T = TypeVar("T")
-VERSION = "0.7.1"
+VERSION = "1.0.0"
 SCALARS = (str, int, float, bool)
 RESERVED_FIELDS = ("implies", "variant")
 

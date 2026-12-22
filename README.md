@@ -361,6 +361,12 @@ whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is k
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
 
+## Upgrading from 0.7
+
+1.0 changes nothing in the API or the store: a 0.7 project and its builds carry over as they
+are. From 1.0 on, versions follow semantic versioning: a change that needs you to act bumps
+the major version.
+
 ## Upgrading from 0.6
 
 0.7 lets processes share resources. Nothing needs doing; if you use it, expect:
@@ -430,3 +436,7 @@ Rules are now named after their function rather than `module.function`
 Existing store entries then show as missing, sticky ones included. To keep a rule's entries,
 give it `name="crossflow.<function>"`. Nothing else breaks: `flow.plan()` still returns a
 list of nodes, now with `.rows`.
+
+## License
+
+pycrossflow is released under the [MIT License](LICENSE).
