@@ -246,6 +246,8 @@ def test_built_page_is_complete():
     index = (STATIC / "index.html").read_text()
     refs = re.findall(r'(?:src|href)="\./(assets/[^"]+)"', index)
     assert len(refs) == 2 and all((STATIC / r).is_file() for r in refs)
+    notices = (STATIC / "THIRD_PARTY_LICENSES.md").read_text()   # MIT: the bundled code's notices ship too
+    assert "preact" in notices and "@dagrejs/dagre" in notices and "Permission is hereby granted" in notices
 
 
 def test_uses_are_transitive_and_include_when_selections(app):

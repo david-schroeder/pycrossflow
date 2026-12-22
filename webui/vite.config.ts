@@ -10,6 +10,8 @@ export default defineConfig(({ mode }) => ({
     outDir: mode === 'demo' ? 'dist-demo' : '../pycrossflow/webui',
     emptyOutDir: true,
     chunkSizeWarningLimit: 600,
+    // The MIT notices of what the bundle contains (Preact; dagre, which inlines graphlib)
+    license: { fileName: 'THIRD_PARTY_LICENSES.md' },
   },
   server: { proxy: { '/api': 'http://127.0.0.1:8765' } },
 }))

@@ -31,10 +31,10 @@ Repository = "https://github.com/david-schroeder/pycrossflow"
 xflow = "pycrossflow.cli:main"
 
 [tool.setuptools]
-packages = ["pycrossflow"]
+packages = ["pycrossflow", "pycrossflow.webui", "pycrossflow.webui.assets"]   # the last two: the built page (data)
 
 [tool.setuptools.package-data]
-pycrossflow = ["py.typed", "webui/*.html", "webui/assets/*"]
+pycrossflow = ["py.typed", "webui/*.html", "webui/assets/*", "webui/THIRD_PARTY_LICENSES.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

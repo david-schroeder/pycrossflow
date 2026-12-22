@@ -546,4 +546,6 @@ list of nodes, now with `.rows`.
 
 ## License
 
-pycrossflow is released under the [MIT License](LICENSE).
+pycrossflow is released under the [MIT License](LICENSE). The web UI's built page bundles
+Preact and dagre (which includes graphlib), both MIT; their notices ship next to it, in
+`pycrossflow/webui/THIRD_PARTY_LICENSES.md` (`npm run build` writes it).

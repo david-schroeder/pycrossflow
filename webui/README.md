@@ -89,3 +89,10 @@ under the project root appear as `~/<project>`.
 | `src/style.css` | tokens (light and dark), layout and components |
 
 Keyboard: `/` searches, `:` focuses the command line, and Esc clears the selection.
+
+## License
+
+MIT, like pycrossflow ([LICENSE](../LICENSE)). The build bundles Preact and dagre (with
+graphlib inlined), both MIT. `npm run build` writes their notices to
+`../pycrossflow/webui/THIRD_PARTY_LICENSES.md`, which ships in the package beside the page.
+The demo build gets the same file.

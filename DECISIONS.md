@@ -715,6 +715,14 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
 - W31. **What an action prints goes to its `action.log`,** as a job's output goes to its
      `crossflow.log` (89): `_run_do` calls `route_output()` before it sets the log for the
      action, so `print()` in its run lands there alongside `sh()` and `logged()` output.
+- W32. **The page ships its dependencies' notices.** The bundle contains minified Preact and
+    dagre, and MIT asks that their copyright and permission notices go with every copy.
+    - **Vite writes them** (`build.license`) to `THIRD_PARTY_LICENSES.md` beside the page,
+      from what it actually bundled, so the list follows the dependencies. The package data
+      includes it and a test checks it's there.
+    - **graphlib isn't listed separately:** dagre's build inlines it, so Vite sees only dagre.
+      Its notice is dagre's, word for word (same author, same years), so dagre's entry covers it.
+    - The build tools (TypeScript, Vite) aren't distributed and need no notice.
 
 102. **The code hash doesn't depend on the Python version.** It hashed `ast.dump()`, which
     leaves out empty lists from Python 3.13 on, so 3.12 and 3.13 disagreed about every rule.
