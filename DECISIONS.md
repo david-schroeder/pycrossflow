@@ -500,6 +500,9 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     failure, and blocks its dependents. Nothing was prepared, so nothing goes to `failed/`.
     If its exit raises after a successful run, the job reports a failure, but the entry was
     committed, so the next run uses it.
+
+## License and 1.0
+
 100. **MIT license, and 1.0.** pycrossflow is a library that projects import, so a copyleft
     license would raise the question of whether a `crossflow.py` is a derived work; MIT
     doesn't, and matches what the web UI bundles (Preact, dagre: MIT). Apache-2.0 was the
