@@ -303,6 +303,14 @@ def test_plans_only_when_something_changed(app, monkeypatch):
     assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == during + 1
 
 
+def test_check_runs_as_a_job(app):
+    wait(app, app.command("get cycles sw.bench=coremark")["job"])
+    job = wait(app, app.command("xflow check")["job"])
+    assert job.status == "done" and "4 results checked: no absolute paths" in job.output
+    job = wait(app, app.command("check nope")["job"])
+    assert job.status == "failed" and "nope" in job.error
+
+
 def test_a_dep_the_job_skips_is_not_queued(app):
     mod = sys.modules["crossflow"]
 

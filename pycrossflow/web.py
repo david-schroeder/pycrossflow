@@ -145,8 +145,13 @@ class App:
             job = self._new_job(line)
             threading.Thread(target=self._run_show, args=(job, a), daemon=True).start()
             return {"job": job.n}
-        if a.cmd in ("ls", "gc"):
-            return self._text_command(line, a)
+        if a.cmd in ("ls", "check", "gc"):
+            job = self._new_job(line)
+            if a.cmd == "check":   # reads every result, which can take a while
+                threading.Thread(target=self._run_text, args=(job, a), daemon=True).start()
+            else:
+                self._run_text(job, a)
+            return {"job": job.n}
         target = self.flow.kind(a.kind) if a.cmd == "get" else self.flow.action_named(a.action)
         points, swept = self.flow.expand(cli.parse_assignments(self.flow.schema(), a.assign))
         if a.cmd == "do" and len(points) != 1:
@@ -166,15 +171,15 @@ class App:
             self.jobs.append(job)
             return job
 
-    def _text_command(self, line: str, a: Any) -> dict[str, Any]:
-        job, out = self._new_job(line), io.StringIO()
+    def _run_text(self, job: Job, a: Any) -> None:
+        """Run a command whose result is the text the CLI prints."""
+        out = io.StringIO()
         try:
             with self.output_lock, contextlib.redirect_stdout(out):
-                {"ls": cli.cmd_ls, "gc": cli.cmd_gc}[a.cmd](self.flow, a)
+                {"ls": cli.cmd_ls, "check": cli.cmd_check, "gc": cli.cmd_gc}[a.cmd](self.flow, a)
             job.finish("done", out.getvalue())
         except Exception as e:
             job.finish("failed", out.getvalue(), f"{type(e).__name__}: {e}")
-        return {"job": job.n}
 
     def _engine(self, a: Any) -> Engine:
         return Engine(self.flow, **cli._policy(a), jobs=a.jobs)
