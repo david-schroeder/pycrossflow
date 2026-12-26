@@ -361,10 +361,11 @@ class Engine:
         if not action.applies(cfg):
             raise NotApplicable(f"action {action.describe()} does not apply at {point}")
         ctx = Ctx(self, point, cfg)
-        run = self._call_plan(action, ctx)
-        self.action_deps = ctx.deps
-        for f in [self.ensure(d) for d in ctx.deps]:
-            f.result()
+        with self._using():
+            run = self._call_plan(action, ctx)
+            self.action_deps = ctx.deps
+            for f in [self.ensure(d) for d in ctx.deps]:
+                f.result()
         for d in ctx.deps:
             r = d.result
             if isinstance(r, Outcome) and r.status != "pending":
@@ -372,9 +373,13 @@ class Engine:
                     f"{d.name} {r.status}: {r.reason}")
 
         def held(work: Path) -> Any:
-            with self._hold(action.resources, f"{action.name} {point}"), self._in(work):
+            with self._using(), self._hold(action.resources, f"{action.name} {point}"), self._in(work):
                 return run(work)
         return held
+
+    def _using(self) -> contextlib.AbstractContextManager[Any]:
+        """Keeps gc out of the store; nothing for a dry run, which writes nothing."""
+        return contextlib.nullcontext() if self.dry else self.store.in_use()
 
     def _hold(self, demand: dict[str, int], label: str) -> contextlib.AbstractContextManager[Any]:
         """The flow's `hold` for a run's declared demand; nothing without one or for no demand."""
@@ -527,7 +532,11 @@ class Engine:
             return bad
         key = tuple(node.globs)   # a node's files are its globs' (cached) matches
         if key not in self.filesets:
-            hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
+            # relative to the project, but for what an absolute glob finds elsewhere (a PDK): the way
+            # there from the project differs between machines, its path needn't
+            fixed = {p for g in node.globs if os.path.isabs(g) for p in self.glob(str(Path(g)))
+                     if not p.is_relative_to(self.root)}
+            hashes = {str(p) if p in fixed else os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
             self.filesets[key] = (hashes, canon(hashes))
         node.file_hashes, files = self.filesets[key]
         deps = {d.id: d.key for d in node.deps}
@@ -668,10 +677,11 @@ class Engine:
                 return Outcome("pending" if isinstance(e, Pending) else "blocked", str(e))
             except Exception as e:
                 return Outcome("failed", f"{type(e).__name__}: {e}")
-        with ThreadPoolExecutor(max_workers=max(1, min(32, len(points)))) as pool:
-            planned = list(pool.map(request, points))
-        for f in [self.ensure(n) for n in planned if isinstance(n, Node)]:
-            f.result()
+        with self._using():
+            with ThreadPoolExecutor(max_workers=max(1, min(32, len(points)))) as pool:
+                planned = list(pool.map(request, points))
+            for f in [self.ensure(n) for n in planned if isinstance(n, Node)]:
+                f.result()
         self._tell_outdated()
         return [(p, n, n.result) if isinstance(n, Node) else (p, None, n)
                 for p, n in zip(points, planned)]

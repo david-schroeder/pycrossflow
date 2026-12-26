@@ -184,11 +184,11 @@ def test_closure_and_na_rows(example, capsys):
     out = capsys.readouterr().out
     assert "n/a" in out and "built" in out
     assert calls("vivado") == 2         # seeds 0 and 1 (timing met with Explore at seed 1)
-    assert main(["get", "closed_bitstream", "--force", "bitstrem"]) == 2
+    assert main(["get", "closed_bitstream", "--rebuild", "bitstrem"]) == 2
     assert "did you mean 'bitstream'" in capsys.readouterr().err
 
 
-def test_force_and_stale_flags(example, capsys):
+def test_rebuild_and_stale_flags(example, capsys):
     d, calls, log = example
     assert main(["get", "bitstream"]) == 0
     (d / "rtl/turvo32/alu.sv").write_text("module turvo32_alu; wire w; endmodule\n")
@@ -197,7 +197,7 @@ def test_force_and_stale_flags(example, capsys):
     assert calls("vivado") == 1 and "reusing stale bitstream" in err and "reused" in out
     assert main(["get", "bitstream", "--stale", "rebuild"]) == 0
     assert calls("vivado") == 2
-    assert main(["get", "bitstream", "--force", "bitstream", "-j", "2"]) == 0
+    assert main(["get", "bitstream", "--rebuild", "bitstream", "-j", "2"]) == 0
     assert calls("vivado") == 3
 
 
@@ -420,8 +420,6 @@ def test_outdated_builds_reused_and_renewed(example, capsys):
     assert calls("gcc") == gcc + 1 and "summary: 2 built" in err             # elf, then cycles from it
     assert main(["get", "cycles", "sw.bench=coremark", "--rebuild", "elf"]) == 0   # a kind: even when fresh
     assert calls("gcc") == gcc + 2
-    assert main(["get", "cycles", "sw.bench=coremark", "--force", "elf"]) == 0     # before 0.5, still works
-    assert calls("gcc") == gcc + 3
 
     # Elf gains a field: the stored elf lacks it; show says so, a dependent reading it fails loudly
     src = (d / "crossflow.py").read_text()

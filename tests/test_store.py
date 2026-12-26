@@ -382,17 +382,32 @@ def test_store_is_build_and_never_a_source(tmp_path, capsys):
     assert n.status == "fresh" and n.paths == [tmp_path / "src/a.c"]   # its own output isn't an input
 
 
-def test_old_store_folder_warns_once(tmp_path, monkeypatch, capsys):
-    import pycrossflow.store as st
-    (tmp_path / ".crossflow/store").mkdir(parents=True)
-    monkeypatch.setattr(st, "_warned", set())
-    Store(tmp_path), Store(tmp_path)
-    err = capsys.readouterr().err
-    assert err.count("warning:") == 1 and "mv .crossflow build" in err and "CROSSFLOW_STORE=.crossflow" in err
-    monkeypatch.setattr(st, "_warned", set())
-    monkeypatch.setenv("CROSSFLOW_STORE", str(tmp_path / ".crossflow"))
-    assert Store(tmp_path).dir == tmp_path / ".crossflow/store" and capsys.readouterr().err == ""
-    monkeypatch.delenv("CROSSFLOW_STORE")
-    (tmp_path / "build/store").mkdir(parents=True)                # moved: no more warning
-    Store(tmp_path)
-    assert capsys.readouterr().err == ""
+def test_files_outside_the_project_hash_the_same_wherever_it_is(tmp_path):
+    """A PDK's path is the same on every machine, the way there from the project isn't. A pattern
+    that says how to get there keeps doing so: `../ip` goes along with the project."""
+    (tmp_path / "pdk").mkdir()
+    (tmp_path / "pdk/x.lib").write_text("lib")
+
+    class R(Artifact):
+        n: int
+
+    def plan(root, *globs):
+        for f in ("rtl/x.sv", "../ip/y.sv"):
+            (root / f).parent.mkdir(parents=True, exist_ok=True)
+            (root / f).write_text(f)
+        flow = Flow()
+        flow.root = root
+
+        @flow.rule(R)
+        def r(c):
+            c.files(*globs)
+            return lambda out: R(n=0)
+        flow.get(R)
+        assert flow.plan(R)[0].status == "fresh"
+        return flow.plan(R)[0]
+    globs = (f"{tmp_path}/pdk/*.lib", "rtl/*.sv", "../ip/*.sv")
+    a, b = plan(tmp_path / "a/soc", *globs), plan(tmp_path / "b/c/d/soc", *globs)
+    assert set(a.file_hashes) == {"../ip/y.sv", f"{tmp_path}/pdk/x.lib", "rtl/x.sv"}
+    assert (a.id, a.fp) == (b.id, b.fp)
+    inside = plan(tmp_path / "a/soc", f"{tmp_path}/a/soc/rtl/*.sv")
+    assert set(inside.file_hashes) == {"rtl/x.sv"}      # in the project, however it was named

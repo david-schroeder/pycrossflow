@@ -12,7 +12,7 @@ import typing
 from pathlib import Path, PurePath
 from typing import Any, Iterator
 
-from .config import VERSION, strip_optional, warn
+from .config import VERSION, FlowError, strip_optional
 from .rules import Artifact, Outcome, fields
 
 
@@ -25,25 +25,18 @@ def write_json(path: Path, data: Any) -> None:
 
 CHANGED = "inputs-changed"   # marks an entry built while its inputs changed
 DEFAULT_DIR = "build"     # the store's folder in a project (CROSSFLOW_STORE overrides it)
-OLD_DIR = ".crossflow"    # before 0.4; a project that still has one gets a warning
-_warned: set[Path] = set()
 
 
 class Store:
     """`<base>/store/<id>/<fp>/` entries with `latest` and `.lock` per id, plus `<base>/failed/`.
 
-    `base` is `$CROSSFLOW_STORE` or `<root>/build` (`<root>/.crossflow` before 0.4).
+    `base` is `$CROSSFLOW_STORE` or `<root>/build`.
     """
 
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
         self.base = Path(os.environ.get("CROSSFLOW_STORE") or self.root / DEFAULT_DIR).resolve()
         self.dir = self.base / "store"
-        old = self.root / OLD_DIR / "store"
-        if not os.environ.get("CROSSFLOW_STORE") and not self.dir.exists() and old.is_dir() and self.root not in _warned:
-            _warned.add(self.root)   # once per project and process
-            warn(f"pycrossflow 0.4 keeps its store in {DEFAULT_DIR}/, not {OLD_DIR}/; to keep the builds in "
-                 f"{self.root / OLD_DIR}, move them (mv {OLD_DIR} {DEFAULT_DIR}) or set CROSSFLOW_STORE={OLD_DIR}")
 
     def complete(self, id: str) -> set[str]:
         """fps of the completed entries (those with result.json) of `id`."""
@@ -67,6 +60,25 @@ class Store:
             with contextlib.suppress(OSError, ValueError):
                 out[latest.parent.name] = json.loads((latest.parent / latest.read_text().strip() / "meta.json").read_text())
         return out
+
+    @contextlib.contextmanager
+    def in_use(self, by_gc: bool = False) -> Iterator[None]:
+        """Held by runs and actions, any number at once, from choosing entries until they are done
+        with them; or by gc, which is refused while one of them holds it."""
+        fd = None
+        with contextlib.suppress(OSError):   # a store that can't be written has no gc either
+            self.base.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.base / ".lock", os.O_RDONLY | os.O_CREAT, 0o666)
+        try:
+            try:
+                if fd is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if by_gc else fcntl.LOCK_SH)
+            except BlockingIOError:
+                raise FlowError(f"the store {self.base} is in use by a build or an action; run gc when it is done") from None
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     @contextlib.contextmanager
     def lock(self, id: str) -> Iterator[None]:
@@ -183,10 +195,14 @@ class Store:
 
     def gc(self) -> tuple[int, int]:
         """Mark-and-sweep: keep entries reachable from `latest` via meta.json deps; clear
-        failed/ and work/.
+        failed/ and work/. Refused while a build or an action uses the store.
 
         Returns (kept, removed) entry counts.
         """
+        with self.in_use(by_gc=True):
+            return self._gc()
+
+    def _gc(self) -> tuple[int, int]:
         keep: set[tuple[str, str]] = set()
         todo = [(p.parent.name, p.read_text().strip()) for p in self.dir.glob("*/latest")]
         while todo:
@@ -201,13 +217,11 @@ class Store:
                 pass
         removed = 0
         for d in sorted(self.dir.iterdir()) if self.dir.exists() else []:
-            with self.lock(d.name):
-                for e in d.iterdir():
-                    if e.is_dir() and (d.name, e.name) not in keep:
-                        shutil.rmtree(e)
-                        removed += 1
-                empty = not any(e.is_dir() for e in d.iterdir())
-            if empty:
+            gone = [e for e in d.iterdir() if e.is_dir() and (d.name, e.name) not in keep]
+            for e in gone:
+                shutil.rmtree(e)
+            removed += len(gone)
+            if not any(e.is_dir() for e in d.iterdir()):
                 shutil.rmtree(d)
         shutil.rmtree(self.base / "failed", ignore_errors=True)
         shutil.rmtree(self.base / "work", ignore_errors=True)

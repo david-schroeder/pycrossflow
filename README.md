@@ -350,7 +350,7 @@ xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # on
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results, which tie them to this machine
-xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
+xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/; not while something builds
 ```
 
 Global option: `-f PATH` selects the project file. By default, `crossflow.py` is found by
@@ -360,7 +360,7 @@ Exit codes:
 
 - 0: success, including results that are n/a or infeasible
 - 1: a build failed or was blocked, an action didn't run or raised, or `xflow check` found something
-- 2: a usage, configuration or project error (nothing was built)
+- 2: a usage, configuration or project error (nothing was built), or `xflow gc` while the store is in use
 - 130: interrupted (Ctrl+C); unfinished builds are discarded on the next run
 
 Plan context `c`:
@@ -390,6 +390,21 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.2.0
+
+1.2.1 fixes two bugs and removes leftovers from before 1.0.
+
+- **`xflow gc` could delete what a running build or action was using,** and the result it had
+  just finished. It now refuses until nothing uses the store. Let builds that 1.2.0 or older
+  started finish before you run it.
+- **Files outside the project, named by an absolute path,** such as `c.files("/opt/pdk/*.lib")`,
+  now count under that path, not under the way there from the project. Moving the project
+  no longer makes builds that use them stale. **They, and what is made from them, become stale
+  once with this version.** `xflow get ... --dry` shows what would be rebuilt; sticky rules
+  reuse their builds, and `--stale reuse` does so for all.
+- **`--force KIND` is gone.** It has been a hidden name for `--rebuild KIND` since 0.5.
+- **A `.crossflow/` folder from before 0.4** is no longer pointed out; see below for how to move it.
 
 ## Upgrading from 1.1
 
@@ -454,7 +469,7 @@ the major version.
   renews such entries; bump `version=` on a rule whose old results are wrong.
 - **Docstrings no longer count as code.** Rules with docstrings show as outdated once after
   upgrading. They are reused, so nothing reruns.
-- **`--force KIND` is now `--rebuild KIND`.** `--force` still works. A bare `--rebuild`
+- **`--force KIND` is now `--rebuild KIND`.** A bare `--rebuild`
   renews everything that isn't fresh, sticky rules included. Put it after the kind and
   assignments, or write `--rebuild=KIND`, so it doesn't swallow the kind.
 - **New fields are absent from old builds.** No default is needed; a rule that reads one
@@ -471,7 +486,6 @@ mv .crossflow build                  # in each project (and add build/ to .gitig
 ```
 
 - **To keep the old folder** instead: `export CROSSFLOW_STORE=.crossflow`.
-- **Reminder:** until you do one of these, every command warns that `.crossflow/` still exists.
 - **If your project already uses `build/`** for something else (a CMake tree, say), point
   `CROSSFLOW_STORE` elsewhere. pycrossflow only writes `build/store/`, `build/failed/`,
   `build/work/` and `build/web.json`, but `xflow gc` empties `failed/` and `work/`.

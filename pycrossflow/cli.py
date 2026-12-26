@@ -100,21 +100,13 @@ def _results_only_on_stdout() -> Any:
         os.close(saved)
 
 
-def _table(rows: list[list[str]]) -> str:
-    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
-    return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
-
-
 def rebuild_option(a: argparse.Namespace) -> argparse.Namespace:
     """Tidy `--rebuild`: its list of kinds is optional, so argparse takes the assignment in
-    `--rebuild cpu=big` for one (kinds have no `=`); and `--force K` (before 0.5) means
-    `--rebuild K`."""
+    `--rebuild cpu=big` for one (kinds have no `=`)."""
     r = getattr(a, "rebuild", None)
     if r and "=" in r:
         a.assign.insert(0, r)
-        r = "*"
-    parts = [x for x in (r or "").split(",") + (getattr(a, "force", None) or "").split(",") if x]
-    a.rebuild = ",".join(dict.fromkeys(parts)) or None
+        a.rebuild = "*"
     return a
 
 
@@ -256,11 +248,8 @@ EXPLORER_MAX = 5   # windows `show --explorer` opens at once
 
 
 def open_folder(path: Path) -> None:
-    """Open `path` in the system's file manager (Finder, Explorer, or the desktop's default via
+    """Open `path` in the system's file manager (Finder, or the desktop's default via
     xdg-open), without waiting for it. Raises FlowError when there is no way to."""
-    if sys.platform == "win32":
-        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
-        return
     if sys.platform == "darwin":
         cmd = ["open", str(path)]
     else:
@@ -559,7 +548,6 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--rebuild", nargs="?", const="*", metavar="K1,K2",
                        help="renew what isn't fresh (outdated, and stale ones, sticky too); "
                             "with kinds: rebuild those, even when fresh")
-        g.add_argument("--force", metavar="K1,K2", help=argparse.SUPPRESS)   # before 0.5: --rebuild K1,K2
         g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
     sh = sub.choices["show"]
     sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")

@@ -169,7 +169,7 @@ def implement(c):
 | `c.values(key)` | domain of a group key or an `Axis` field (untracked; changes show up through dep ids) |
 | `c.need(Kind, overrides=None, /, *, optional=False, **groups)` | declare a dep at the current point + overrides; returns a `Dep` typed as `Kind`. `**groups` is sugar for selecting variants (`cpu="picorv32"`). With `optional=True`, returns `None` instead of propagating `NotApplicable` |
 | `c.value(Kind, overrides=None, /, **groups)` | like `need`, but blocks until the artifact is built and returns it (dynamic dependency, §4.7) |
-| `c.files(*globs, optional=False)` | declare source files (globs relative to the project root); returns a sorted `list[Path]` of normalized absolute paths. Patterns go into the id, contents into the fp. Warns if a pattern matches nothing, unless `optional=True` |
+| `c.files(*globs, optional=False)` | declare source files (globs relative to the project root); returns a sorted `list[Path]` of normalized absolute paths. Patterns go into the id, contents into the fp. An absolute pattern is for files outside the project that have the same path everywhere (`/nix/store/...`); they are hashed under that path. Warns if a pattern matches nothing, unless `optional=True` |
 | `c.file(path)` | declare one source file (a path or glob relative to the project root) and return its absolute `Path`; a `FlowError` during plan unless it matches exactly one file. For constraint files, pinouts and other single files named by config |
 | `c.skip(reason)` | raise `NotApplicable` |
 
@@ -253,7 +253,7 @@ Policy is set with `--stale=auto|reuse|rebuild`, default `auto`:
 
 Outdated entries are reused, whatever the stale policy; one warning per invocation lists them. Reusing one keeps its fp, so dependents stay fresh.
 
-`--rebuild` (no value) rebuilds everything that isn't fresh: outdated, and stale ones, sticky included. `--rebuild KIND,...` rebuilds those kinds even when fresh. `--force KIND,...` is a hidden alias of the latter. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
+`--rebuild` (no value) rebuilds everything that isn't fresh: outdated, and stale ones, sticky included. `--rebuild KIND,...` rebuilds those kinds even when fresh. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
 
 **Only what is needed is built.** Everything is decided before anything is built; a dep that isn't up to date counts as built from what is there now, so its fp is known. Building then goes top-down. Needed are:
 - the requested artifacts, an action's deps, and the deps of `c.value()`;
@@ -278,7 +278,7 @@ Files added during a build that match a glob, and files a tool reads that no rul
 
 ## 6. Store
 ```
-build/                       # or $CROSSFLOW_STORE (shareable between checkouts/users); .crossflow/ before 0.4
+build/                       # or $CROSSFLOW_STORE (shareable between checkouts/users)
   store/<id>/<fp>/           # out dir: rule outputs + result.json + meta.json + crossflow.log
                              #   (+ inputs-changed: built while its inputs changed, §5.5)
   store/<id>/latest          # fp of the most recent completed build (written atomically)
@@ -287,13 +287,12 @@ build/                       # or $CROSSFLOW_STORE (shareable between checkouts/
   work/<action>/             # working directory of an action (§4.8), emptied before each run
 ```
 - Files in the store never match `c.files()` globs: outputs are never sources.
-- If `build/store/` doesn't exist but `.crossflow/store/` does, pycrossflow warns once per project how to move it (or to set `CROSSFLOW_STORE`). It doesn't move the folder itself.
 - Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
 - Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
 - `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to `store/` for those into another entry (`store:`), to the project root (`root:`), or else as absolute paths (`abs:`).
-- **Results don't depend on where they are.** An id and an fp are the same on every machine, so an entry is at the same place within every store, and `../../<id>/<fp>/x` is valid in all of them. `Path` fields are stored that way. The rest is up to the rules: `rel()` for paths written to files, no absolute paths in `str` fields (`Path` fields, or a placeholder filled in when used, as `Simulator.cmd` in §10), and tool options that keep them out of outputs. `xflow check` (§8.2) finds what is left. Paths from an entry to project sources also need the store at the same place relative to the project, which the default is; with `CROSSFLOW_STORE`, use `$XFLOW_ROOT`.
+- **Results don't depend on where they are.** An id and an fp are the same on every machine, unless a rule reads this machine's paths into them (a tool's path, §9.6, or a glob naming the project by its absolute path), so an entry is at the same place within every store, and `../../<id>/<fp>/x` is valid in all of them. `Path` fields are stored that way. The rest is up to the rules: `rel()` for paths written to files, no absolute paths in `str` fields (`Path` fields, or a placeholder filled in when used, as `Simulator.cmd` in §10), and tool options that keep them out of outputs. `xflow check` (§8.2) finds what is left. Paths from an entry to project sources also need the store at the same place relative to the project, which the default is; with `CROSSFLOW_STORE`, use `$XFLOW_ROOT`.
 - `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp, and `key` for a dep built while its inputs changed), the point recipe that first produced the artifact, timing, host, pycrossflow version; for a build whose inputs changed while it ran, also `inputs_changed` and `changed_key` (§5.5).
-- `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/` and `work/`.
+- `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/` and `work/`. It is refused while a build or an action uses the store: those hold a shared `flock` on `build/.lock` from choosing entries until they are done, and gc needs it alone. A run that starts during gc waits for it.
 
 ## 7. Execution
 - **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.

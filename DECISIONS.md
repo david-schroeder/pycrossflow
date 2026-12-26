@@ -155,7 +155,7 @@ always the web UI's, however many decisions either side adds.
 46. **Each `meta.json`** also records `id`, `fp`, `start` (epoch) and `seconds`.
 47. **`failed/` names** get a nanosecond suffix if two failures of one id land in the same
     second.
-48. **`gc`** takes each id's lock while sweeping it. It removes whole id directories that have
+48. **`gc`** needs the store to itself (106). It removes whole id directories that have
     no kept entry, including their `.lock`, and prints the kept and removed counts.
 
 ## Flow, API, CLI (§8)
@@ -349,10 +349,10 @@ earlier number is given.
       make every build stale the next. So `c.files()` drops matches inside the store, whatever
       its location. The walk into it remains, a cost only for globs from the project root.
     - **No automatic move:** moving a store can't be undone in a shared setup, and `build/`
-      may already be another tool's. pycrossflow warns, once per project and process, while
-      `.crossflow/store` exists and `build/store` doesn't, and says how to move it or keep it
-      with `CROSSFLOW_STORE`. Fingerprints don't involve the folder, so a moved store stays
-      fresh.
+      may already be another tool's. Until 1.2.1, pycrossflow warned, once per project and
+      process, while `.crossflow/store` existed and `build/store` didn't, and said how to move
+      it or keep it with `CROSSFLOW_STORE`. Fingerprints don't involve the folder, so a moved
+      store stays fresh.
     - **Minor version (0.4):** the change needs users to act.
 85. **A code-only change makes a build *outdated*, which is reused (0.5).** Rules get
     tweaked: a report added, a log line, a refactor. Rebuilding a synthesis run for that is
@@ -374,7 +374,7 @@ earlier number is given.
       upgrading.
     - **`--rebuild` replaces `--force`.** A bare `--rebuild` renews everything that isn't
       fresh (outdated, stale, sticky included); `--rebuild K1,K2` rebuilds those kinds even
-      when fresh, which is what `--force` did. `--force` stays as a hidden alias. A value
+      when fresh, which is what `--force` did. `--force` stayed as a hidden alias until 1.2.1. A value
       with `=` is an assignment, so `get cycles --rebuild sw.bench=x` does what it reads as.
       Python takes `force=` and `renew=True`.
     - **Minor version (0.5):** builds that used to be rebuilt are now reused.
@@ -581,10 +581,35 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - **The home directory counts too,** as tools and PDKs often live there. `/nix/store` doesn't:
       its paths name their contents.
     - **Symlinks** with an absolute target are findings; what they link to isn't followed.
-    - It reads about 1.5 GB/s, so the check can later run after every long build.
+    - It reads about 1.5 GB/s.
     - Tried with Verilator 5.054: a simulator built from a `rel()` file list has no findings and
       runs after the project is moved. Built from absolute paths, six of its files name them,
       the binary included.
+
+## Fixes in 1.2.1
+
+106. **`gc` is refused while the store is in use.** It took each id's lock in turn, so it waited for
+    a running build and then deleted the result, which wasn't there when it had marked what to
+    keep. It also deleted entries a running build or action was still reading (fresh, but not the
+    `latest`, after sources were changed back), and the work folder of a running action.
+    - **One lock for the store:** runs and actions hold it together, from choosing entries until
+      they are done, and gc needs it alone. The locks per id only cover the entries being
+      built, not those being read.
+    - **Refused rather than waiting:** a build can take hours, and so can an action that keeps a
+      GUI open.
+    - **Dry runs don't take it.** They write nothing, and read each entry at once.
+    - A store that can't be written isn't locked, so finished results can still be used from it.
+107. **A file outside the project counts under the path it was asked for by.** All files were hashed
+    under their path relative to the project, so `/opt/pdk/x.lib` became `../../opt/pdk/x.lib`, and
+    the fp depended on where the project was.
+    - **Absolute pattern, absolute path; relative pattern, relative path.** `../ip/*.sv` means a
+      folder next to the project, wherever both are, so it stays as it was.
+    - **Files in the project stay relative,** also when an absolute pattern finds them. The pattern
+      itself is part of the id, so such ids still differ between checkouts. Rewriting it would
+      change ids, and with them lose the sticky builds stored under them.
+    - The price is that builds using such files become stale once.
+108. **Leftovers from before 1.0 are gone:** the hidden `--force`, the warning about `.crossflow/`, and
+    opening folders on Windows, where the store can't work (it needs `fcntl`).
 
 ## Proposed
 
