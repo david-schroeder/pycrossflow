@@ -311,6 +311,16 @@ def test_check_runs_as_a_job(app):
     assert job.status == "failed" and "nope" in job.error
 
 
+def test_a_job_on_another_machine(app, tmp_path):
+    other = tmp_path / "elsewhere"   # another checkout, on this machine
+    shutil.copytree(app.flow.root, other)
+    job = wait(app, app.command(f"get cycles sw.bench=coremark --on {other} --workers={other}")["job"])
+    assert job.status == "done", job.error
+    assert not list(app.flow.root.glob("build/store/*/*/obj")) and len(list(other.glob("build/store/*/*/result.json"))) == 4
+    s = app.state()
+    assert s["requests"][0]["line"] == "get cycles sw.bench=coremark" and by_kind(s, "cycles")[0]["status"] == "fresh"
+
+
 def test_gc_is_refused_while_a_job_builds(app):
     n = app.command("get slow")["job"]
     while not list(app.flow.root.glob("build/store/*/*/crossflow.log")):

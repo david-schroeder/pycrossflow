@@ -95,6 +95,18 @@ def _stat_all(paths: Any) -> dict[str, tuple[int, int] | None]:
     return out
 
 
+def _request(line: str) -> str:
+    """A command line without what says how, or on which machine, to build it: what to watch."""
+    out: list[str] = []
+    words = iter(shlex.split(line))
+    for w in words:
+        if w in ("--workers", "--on"):
+            next(words, None)
+        elif w not in ("--dry", "--detach") and not w.startswith(("--workers=", "--on=")):
+            out.append(w)
+    return shlex.join(out)
+
+
 def _table(rows: list[list[str]]) -> str:
     """Rows as aligned text, for a job's text output."""
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -163,7 +175,7 @@ class App:
         if a.cmd == "do" and len(points) != 1:
             raise FlowError(f"an action takes one point, got {len(points)} (swept: {', '.join(swept)})")
         if a.dry or a.cmd == "get":
-            self.watch(shlex.join(x for x in shlex.split(line) if x != "--dry"))
+            self.watch(_request(line))
         if a.dry:
             return {"watched": True}
         job = self._new_job(line)
@@ -188,7 +200,7 @@ class App:
             job.finish("failed", out.getvalue(), f"{type(e).__name__}: {e}")
 
     def _engine(self, a: Any) -> Engine:
-        return Engine(self.flow, **cli._policy(a), jobs=a.jobs)
+        return Engine(self.flow, **cli._policy(a), jobs=a.jobs, source=cli._source(self.flow, a))
 
     def _run_get(self, job: Job, a: Any, kind: Any, points: list, swept: list[str]) -> None:
         try:
