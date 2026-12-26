@@ -95,6 +95,12 @@ def _stat_all(paths: Any) -> dict[str, tuple[int, int] | None]:
     return out
 
 
+def _table(rows: list[list[str]]) -> str:
+    """Rows as aligned text, for a job's text output."""
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
+
+
 class App:
     """The web UI's state: the project, watched requests and jobs."""
 
@@ -188,7 +194,7 @@ class App:
         try:
             job.engine = eng = self._engine(a)
             rows = eng.run(kind, points)
-            table = cli._table([[*swept, "status", "path"]] + [
+            table = _table([[*swept, "status", "path"]] + [
                 [cli._fmt(p.recipe()[k]) for k in swept] + [
                     cli._status(n, r, False), str(r.out) if isinstance(r, Artifact) else r.reason]
                 for p, n, r in rows])

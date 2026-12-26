@@ -581,10 +581,35 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - **The home directory counts too,** as tools and PDKs often live there. `/nix/store` doesn't:
       its paths name their contents.
     - **Symlinks** with an absolute target are findings; what they link to isn't followed.
-    - It reads about 1.5 GB/s, so the check can later run after every long build.
+    - It reads about 1.5 GB/s.
     - Tried with Verilator 5.054: a simulator built from a `rel()` file list has no findings and
       runs after the project is moved. Built from absolute paths, six of its files name them,
       the binary included.
+
+## Fixes in 1.2.1
+
+106. **`gc` is refused while the store is in use.** It took each id's lock in turn, so it waited for
+    a running build and then deleted the result, which wasn't there when it had marked what to
+    keep. It also deleted entries a running build or action was still reading (fresh, but not the
+    `latest`, after sources were changed back), and the work folder of a running action.
+    - **One lock for the store:** runs and actions hold it together, from choosing entries until
+      they are done, and gc needs it alone. The locks per id only cover the entries being
+      built, not those being read.
+    - **Refused rather than waiting:** a build can take hours, and so can an action that keeps a
+      GUI open.
+    - **Dry runs don't take it.** They write nothing, and read each entry at once.
+    - A store that can't be written isn't locked, so finished results can still be used from it.
+107. **A file outside the project counts under the path it was asked for by.** All files were hashed
+    under their path relative to the project, so `/opt/pdk/x.lib` became `../../opt/pdk/x.lib`, and
+    the fp depended on where the project was.
+    - **Absolute pattern, absolute path; relative pattern, relative path.** `../ip/*.sv` means a
+      folder next to the project, wherever both are, so it stays as it was.
+    - **Files in the project stay relative,** also when an absolute pattern finds them. The pattern
+      itself is part of the id, so such ids still differ between checkouts. Rewriting it would
+      change ids, and with them lose the sticky builds stored under them.
+    - The price is that builds using such files become stale once.
+108. **Leftovers from before 1.0 are gone:** the hidden `--force`, the warning about `.crossflow/`, and
+    opening folders on Windows, where the store can't work (it needs `fcntl`).
 
 ## Web UI (webui branch)
 
@@ -781,88 +806,6 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - **graphlib isn't listed separately:** dagre's build inlines it, so Vite sees only dagre.
       Its notice is dagre's, word for word (same author, same years), so dagre's entry covers it.
     - The build tools (TypeScript, Vite) aren't distributed and need no notice.
-
-102. **The code hash doesn't depend on the Python version.** It hashed `ast.dump()`, which
-    leaves out empty lists from Python 3.13 on, so 3.12 and 3.13 disagreed about every rule.
-    Two machines, or a shared store used by both, then rebuilt each other's results.
-    pycrossflow now writes the tree out itself, exactly as 3.13 does.
-    - **3.13's form rather than a new one,** so nothing changes for those on it. On 3.11 and
-      3.12, existing builds become outdated: reused, with a warning, until renewed.
-    - **3.12 also parses differently:** it ends the format of `f"{x:>{n}}"` with an empty
-      string. Empty strings inside f-strings are left out.
-    - Checked on 1,270 source files with 3.11, 3.12, 3.13 and 3.14: equal everywhere, and on
-      3.13 equal to `ast.dump()`. A test pins the hash of a function with the odd cases.
-    - Objects without source (`uses=` of something compiled) still hash their bytecode, which
-      differs between versions.
-103. **Only what is needed is built.** A missing dep used to be built before anything looked at
-    what was made from it, so a machine lacking one small tool reported a finished result as
-    blocked, and a reused sticky build still rebuilt its inputs. Now everything is decided
-    first and building goes top-down (§5.3).
-    - **Paths into other entries:** a fresh artifact can hold a path to a dep's file. If that
-      entry is gone, the dep is needed after all, or the caller gets a dead path. `Path`
-      fields and strings are searched for paths into the store. The contents of files are
-      not: a file list naming a dep's generated file fails the tool that reads it, and
-      `--rebuild` of the file list's kind repairs it. This takes a deleted entry to happen;
-      `gc` keeps the deps of what it keeps.
-    - **Not "all deps all the way down" for a build:** that would cover file lists, but a small
-      report over finished bitstreams would then rebuild every missing netlist below them.
-    - **Failures:** a failed dep blocks only what waited for it. Whether it blocked an up to
-      date artifact would otherwise depend on which came first.
-    - **`--rebuild` still reaches everything below a request,** needed or not, and what depends
-      on it waits for it. A dep that is merely missing isn't rebuilt by a bare `--rebuild`.
-    - **The warning about reusing a stale sticky dep stays,** even when nothing runs: it is the
-      only sign that a fresh artifact rests on an old one.
-    - Compared with 1.0.0 on 4,000 runs over random graphs, edits, deletions, failures and
-      options: the same results, except where 1.0.0 was blocked by a dep nobody needed; 17%
-      fewer builds; nothing built twice.
-104. **Paths relative to the store.** An entry is at the same place within every store, since
-    ids and fps don't depend on the machine. A path from one entry to another is therefore
-    valid everywhere, if it is written relative.
-    - **`Path` fields into another entry** are stored as `store:<id>/<fp>/...`. They were
-      `root:build/store/...`, right only for the default store, and absolute for any other.
-      Old entries are still read.
-    - **`rel()` leaves paths outside the project and the store alone.** `../../../../../opt/x` would
-      be no better than `/opt/x`, and a file list mixes sources with PDK files.
-    - **`rel()` refuses relative paths** rather than guess what they are relative to.
-    - **`$XFLOW_STORE` is the directory of the entries,** not `$CROSSFLOW_STORE` (one level up):
-      that is what paths are written against.
-    - **Not rewritten automatically:** pycrossflow can't know which strings in a tool's output
-      are paths, and changing files after the tool is done could break them.
-105. **`xflow check` is a command.** It works on what is stored, so a long build made earlier can be
-    checked without running it again. It looks where a dependent would: at the fields and the
-    files they point to. Logs and reports nobody reads are full of harmless paths.
-    - **The home directory counts too,** as tools and PDKs often live there. `/nix/store` doesn't:
-      its paths name their contents.
-    - **Symlinks** with an absolute target are findings; what they link to isn't followed.
-    - It reads about 1.5 GB/s.
-    - Tried with Verilator 5.054: a simulator built from a `rel()` file list has no findings and
-      runs after the project is moved. Built from absolute paths, six of its files name them,
-      the binary included.
-
-## Fixes in 1.2.1
-
-106. **`gc` is refused while the store is in use.** It took each id's lock in turn, so it waited for
-    a running build and then deleted the result, which wasn't there when it had marked what to
-    keep. It also deleted entries a running build or action was still reading (fresh, but not the
-    `latest`, after sources were changed back), and the work folder of a running action.
-    - **One lock for the store:** runs and actions hold it together, from choosing entries until
-      they are done, and gc needs it alone. The locks per id only cover the entries being
-      built, not those being read.
-    - **Refused rather than waiting:** a build can take hours, and so can an action that keeps a
-      GUI open.
-    - **Dry runs don't take it.** They write nothing, and read each entry at once.
-    - A store that can't be written isn't locked, so finished results can still be used from it.
-107. **A file outside the project counts under the path it was asked for by.** All files were hashed
-    under their path relative to the project, so `/opt/pdk/x.lib` became `../../opt/pdk/x.lib`, and
-    the fp depended on where the project was.
-    - **Absolute pattern, absolute path; relative pattern, relative path.** `../ip/*.sv` means a
-      folder next to the project, wherever both are, so it stays as it was.
-    - **Files in the project stay relative,** also when an absolute pattern finds them. The pattern
-      itself is part of the id, so such ids still differ between checkouts. Rewriting it would
-      change ids, and with them lose the sticky builds stored under them.
-    - The price is that builds using such files become stale once.
-108. **Leftovers from before 1.0 are gone:** the hidden `--force`, the warning about `.crossflow/`, and
-    opening folders on Windows, where the store can't work (it needs `fcntl`).
 
 ## Proposed
 
