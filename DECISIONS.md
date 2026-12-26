@@ -611,6 +611,46 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
 108. **Leftovers from before 1.0 are gone:** the hidden `--force`, the warning about `.crossflow/`, and
     opening folders on Windows, where the store can't work (it needs `fcntl`).
 
+## Sharing heavy results (1.3)
+
+109. **A result that is used becomes the `latest`.** `gc` keeps what `latest` reaches, which was the
+    build made last. After a change was undone, that wasn't what the sources make, so `gc` deleted
+    the fresh result and kept the other. Outdated and stale builds that are reused are the latest
+    already. Dry runs write nothing, and a store that can't be written still works.
+110. **Other machines are named on the command line only,** never in the project. The project and its
+    flow code are the same everywhere, so they can't say who is in charge; and who uses which
+    machine differs between people.
+111. **One tag, `heavy`.** Asking other machines costs a connection, and copying costs time, which
+    doesn't pay for what is built in seconds. The project knows which rules take hours. Without
+    `--workers` or `--on` the tag does nothing, and it isn't part of any hash.
+112. **Only exact results are fetched.** Hashes say whether a result fits; nobody has to know which
+    checkout is newer, and git isn't involved. Outdated or stale results of other machines would
+    need a policy of their own.
+    - **An exact result elsewhere beats an old one here,** as it is what a rebuild would give.
+    - **A build that goes on elsewhere is waited for:** it started earlier, so it is done earlier.
+113. **`--on` compares fps before it builds.** The other machine plans the same points and tells what
+    each artifact would be made of. This finds everything a rebuild would be based on, in a
+    fraction of a second, and can name the difference. Comparing the whole projects would refuse
+    over files that don't matter.
+    - **Sources aren't sent.** Two people's changes on a worker would overwrite each other. How the
+      checkouts are kept the same is up to the user.
+    - **Reused builds are pinned.** An fp depends on which build of a sticky dep was chosen, so
+      that is decided once, here, and the worker is told.
+114. **No server.** Workers run a command per request (`python -m pycrossflow.share.agent`), and only
+    the runs asked for stay, each in a session of its own. There is nothing to install, start or
+    update besides the project's venv. Fetching needs only `sh`, `tar` and `flock`.
+    - A run is named after what it is to build, so the same command finds it again.
+    - Whether a run goes on is told by a lock it holds, which the kernel drops when it dies.
+115. **What a result names comes along.** On one machine, a file list may point into another entry,
+    which is there. So a copy brings the entries that its fields and files name.
+116. **Absolute paths of the other machine are a warning.** Most do no harm (debug info, a comment), and
+    refusing would throw away hours of work.
+117. **All of this is in `pycrossflow/share/`, `xflow check` included.** The core asks a `source` for a
+    result in two places (before building, and before reusing an old one) and can be told which old
+    builds to use (`pins`).
+    - **The size limit is a test:** 2,300 lines without the command line and `share/`. The spec said
+      ~2,050 while the core had grown to 2,250. A number nobody checks isn't a limit.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).

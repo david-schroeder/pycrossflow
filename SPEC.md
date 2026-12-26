@@ -16,7 +16,7 @@ pycrossflow makes the **parameter space** the main structure. Steps are generic 
 4. **Plain Python, structured where it helps.** Config namespaces, artifact kinds and the project are classes; rules are functions. No DSL, no required YAML, stdlib only.
 5. **The user controls expensive work.** Staleness is always detected. Rerunning long steps is a policy choice (§5.3).
 6. **Inapplicability and infeasibility are data**, not crashes, so a sweep over a sparse space works as is.
-7. **Small.** Every feature has to justify itself against principle 1. Target ≤ ~2050 lines for the core.
+7. **Small.** Every feature has to justify itself against principle 1. At most 2300 lines for the core (§13).
 
 ## 2. Glossary
 
@@ -35,6 +35,7 @@ pycrossflow makes the **parameter space** the main structure. Steps are generic 
 | plan | cheap phase of a rule: reads config, declares inputs, returns a run function |
 | run | expensive phase: writes files into an output dir, returns the artifact |
 | dep | handle to another artifact requested during plan |
+| heavy | said of a rule whose results are worth fetching from another machine (§8.5) |
 | id | hash of what an artifact *is*: rule, version, values read, glob patterns, dep ids |
 | fp | fingerprint of what it was *built from*: id, rule code, file contents, dep fps |
 | store | directory of built artifacts indexed by id and fp |
@@ -156,6 +157,7 @@ def implement(c):
 | when | applicability: a variant class (the rule applies when the selected variant of that class's group is that class or a subclass of it), a callable on an untracked config view, or a list of these that must all hold. Exceptions propagate |
 | version | bump to force a new identity, e.g. after changing a helper function |
 | sticky | stale entries are reused with a warning unless a rebuild is asked for (§5.3) |
+| heavy | the results take long to build, so commands that name other machines look for them there first (§8.5); no effect otherwise |
 | resources | demands for the scheduler, and for the flow's `hold` (§7); default `{"cpu": 1}` |
 | name | stable rule name; default: the function's `__qualname__` (not its module, so moving a rule between modules keeps its id) |
 | uses | functions, classes or modules the rule's run calls; their source joins the rule's code hash (§5.2) |
@@ -281,18 +283,19 @@ Files added during a build that match a glob, and files a tool reads that no rul
 build/                       # or $CROSSFLOW_STORE (shareable between checkouts/users)
   store/<id>/<fp>/           # out dir: rule outputs + result.json + meta.json + crossflow.log
                              #   (+ inputs-changed: built while its inputs changed, §5.5)
-  store/<id>/latest          # fp of the most recent completed build (written atomically)
+  store/<id>/latest          # fp of the completed build last built or used (written atomically)
   store/<id>/.lock
   failed/<kind>-<id>-<ts>/   # failed builds are moved here for debugging
   work/<action>/             # working directory of an action (§4.8), emptied before each run
+  runs/<run>/                # a run started by another machine (§8.5): its request, log and result
 ```
 - Files in the store never match `c.files()` globs: outputs are never sources.
 - Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
 - Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
 - `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to `store/` for those into another entry (`store:`), to the project root (`root:`), or else as absolute paths (`abs:`).
 - **Results don't depend on where they are.** An id and an fp are the same on every machine, unless a rule reads this machine's paths into them (a tool's path, §9.6, or a glob naming the project by its absolute path), so an entry is at the same place within every store, and `../../<id>/<fp>/x` is valid in all of them. `Path` fields are stored that way. The rest is up to the rules: `rel()` for paths written to files, no absolute paths in `str` fields (`Path` fields, or a placeholder filled in when used, as `Simulator.cmd` in §10), and tool options that keep them out of outputs. `xflow check` (§8.2) finds what is left. Paths from an entry to project sources also need the store at the same place relative to the project, which the default is; with `CROSSFLOW_STORE`, use `$XFLOW_ROOT`.
-- `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp, and `key` for a dep built while its inputs changed), the point recipe that first produced the artifact, timing, host, pycrossflow version; for a build whose inputs changed while it ran, also `inputs_changed` and `changed_key` (§5.5).
-- `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/` and `work/`. It is refused while a build or an action uses the store: those hold a shared `flock` on `build/.lock` from choosing entries until they are done, and gc needs it alone. A run that starts during gc waits for it.
+- `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp, and `key` for a dep built while its inputs changed), the point recipe that first produced the artifact, timing, host, pycrossflow version, and `place` (the project, store and home directories it was built in); for a build whose inputs changed while it ran, also `inputs_changed` and `changed_key` (§5.5).
+- `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/`, `work/` and `runs/`. A result that is fresh becomes the `latest` when it is used, so after a change was undone, gc keeps what the sources make now. It is refused while a build or an action uses the store: those hold a shared `flock` on `build/.lock` from choosing entries until they are done, and gc needs it alone. A run that starts during gc waits for it.
 
 ## 7. Execution
 - **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.
@@ -318,9 +321,10 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 ### 8.2 CLI
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
+          [--workers M1,M2] [--on M [--detach]]   # results from other machines, and builds there (§8.5)
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree
-xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # §4.8; one point
+xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--workers ...] [--on ...]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results; exit code 1 if there are any
@@ -370,11 +374,36 @@ pycrossflow/rules.py      Artifact, rule registration, selection, plan context, 
 pycrossflow/engine.py     planning, ids/fps, policy, scheduler, sh
 pycrossflow/store.py      layout, locks, (de)serialization, gc
 pycrossflow/flow.py       Flow object, project loading, Python API
-pycrossflow/check.py      the search behind `xflow check`
 pycrossflow/helpers.py    helpers for project code the core doesn't use (tool_version)
 pycrossflow/cli.py        argparse front end (entry point `xflow`)
+pycrossflow/share/        other machines (§8.5) and `xflow check`; loaded only when a command needs it
 tests/  examples/cpu_sweep/
 ```
+
+### 8.5 Several machines
+A command can use other machines' stores and build on another machine. It says so itself, with `--workers` and `--on`; the project doesn't know about machines. Without these options nothing here is loaded or changes anything.
+
+**Assumptions.** Every machine has a checkout of the project with the same sources and flow code, the same pycrossflow version and the tools, and could run every rule. Paths may differ. The machine where the command runs has SSH access (keys, no password) to the others and does all copying; they never contact each other or it. They need `sh`, `tar` and `flock` (util-linux).
+
+**Naming one.** `HOST:PATH` is a checkout on `HOST`, whatever `ssh HOST` reaches. `HOST` alone means the same place below the home directory as here. A `PATH` with a slash is another checkout on this machine. The store there is its `build/`, or `$CROSSFLOW_STORE` as a login sets it.
+
+**`--workers M1,M2`** fetches results of `heavy` rules rather than build them. Before such an artifact is built here, and before any of its inputs is, each machine is asked for exactly this (id, fp).
+- Only a finished entry with this fp counts. Outdated and stale ones are never taken from elsewhere. An exact result there is preferred to reusing an outdated or stale one here.
+- One that is being built there is waited for.
+- The entry is copied into this store with `tar` into a temporary folder, then renamed, so it is there completely or not at all. A broken connection is retried for 10 minutes. Entries that its fields or files name (§6) and that are missing here come along.
+- If it holds absolute paths of the other machine that don't exist here, a warning names the first (`xflow check` lists them all).
+- A machine that can't be reached is left out, with a warning.
+- Everything else is built here. Kinds named by `--rebuild` are, too.
+
+**`--on M`** has everything that is missing built on `M`, then fetches what was requested (and what that points to). Nothing is built here. `M` is also asked for results, first of all.
+- **Same sources.** `M` first plans the same points without building. If an fp differs from the one here, the command ends with exit code 2 and names the first difference: a file, a parameter, a rule's code. Undeclared inputs aren't noticed, as on one machine (§5.2).
+- **Inputs.** `heavy` results that are here, or on one of the `--workers`, are sent to `M`. Small ones are built there. Outdated and stale builds that this machine reuses are sent and reused there, so that both compute the same fps; `M` never reuses such builds of its own.
+- **The run** there is a process of its own, with the capacities, `hold` and store of `M`. Its output is shown here, each line with the machine's name. If the connection breaks, the run goes on and the command joins it again (for up to 10 minutes). Giving the same command again joins a run that goes on, too. Ctrl+C stops it, unless somebody else started it.
+- `--detach` starts the run and doesn't wait. The same command without it shows how it is going and fetches the result.
+- `--dry` tells what would be fetched and built where, and whether `M` plans the same.
+- An action's deps are built on `M`; the action itself runs here.
+
+**`$XFLOW_SHELL`** is put before the command that runs on `M`, for tools that come with an environment: `XFLOW_SHELL="nix develop ~/eda-flake --command"`. The command is started by the login shell, in the checkout, with the Python of the same virtual environment as here (its path relative to the project), or `python3` outside of one.
 
 ## 9. Patterns (not features)
 
@@ -609,7 +638,7 @@ In the first command:
 
 ## 11. Non-goals (v1)
 - Hermetic sandboxing
-- Remote/Slurm execution (interface only)
+- Slurm and other schedulers; spreading one request over several machines
 - Early cutoff on output hashes
 - Planning cache across invocations
 - Deep type checking of container elements
@@ -672,7 +701,7 @@ Acceptance:
 - the `cpu.icahce` typo fails before any build starts.
 
 ## 13. Quality bar
-Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throughout, and docstrings on every public class and function. The core stays at ≤ ~2050 lines, excluding tests and examples. When in doubt, leave it out and note it in DECISIONS.md.
+Python ≥ 3.11 with stdlib only at runtime, pytest for tests, type hints throughout, and docstrings on every public class and function. The core stays at ≤ 2300 lines, not counting the command line (`cli.py`, `term.py`), `share/`, tests and examples; a test checks it. When in doubt, leave it out and note it in DECISIONS.md.
 
 ## 14. Changes in v0.3
 v0.3 addresses what porting an existing FPGA project's flow to v0.2 exposed (`PLAN-v0.3.md`):

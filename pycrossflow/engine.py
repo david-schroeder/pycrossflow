@@ -186,6 +186,7 @@ class Node:
         self.status: str | None = None   # fresh | outdated | stale | missing (decided before building)
         self.action: str | None = None   # use | reuse | build | skip (not up to date, but not needed)
         self.renews = False   # --rebuild asked for this node, or for one below it
+        self.asked = self.fetched = False   # the engine's source was asked for it, and had it
         self.result: Artifact | Outcome | None = None   # None while undecided, unbuilt or skipped
         self.decided = False
         self.fut: Future | None = None   # set once something needs the node
@@ -266,12 +267,15 @@ class Engine:
     top-down what the requests need."""
 
     def __init__(self, flow: Any, *, stale: str = "auto", force: Iterable[Any] = (), renew: bool = False,
-                 jobs: int | None = None, dry: bool = False):
+                 jobs: int | None = None, dry: bool = False, source: Any = None,
+                 pins: dict[str, str] | None = None):
         if stale not in ("auto", "reuse", "rebuild"):
             raise FlowError(f"stale policy must be auto, reuse or rebuild, got {stale!r}")
         self.flow, self.schema, self.root = flow, flow.schema(), Path(flow.root).resolve()
         self.stale, self.dry = stale, dry
         self.renew = renew   # rebuild whatever isn't fresh: stale (sticky too) and outdated
+        self.source = source   # other machines, asked before building (share/)
+        self.pins = pins   # id -> fp of the older builds to reuse, instead of deciding that here
         self.told: set[str] = set()   # reuses (stale, outdated) already warned about
         self.force = {flow.kind(k)._xf_kind for k in force}
         self.store = Store(self.root)
@@ -364,8 +368,7 @@ class Engine:
         with self._using():
             run = self._call_plan(action, ctx)
             self.action_deps = ctx.deps
-            for f in [self.ensure(d) for d in ctx.deps]:
-                f.result()
+            self._get(ctx.deps)
         for d in ctx.deps:
             r = d.result
             if isinstance(r, Outcome) and r.status != "pending":
@@ -395,6 +398,13 @@ class Engine:
         finally:
             _where.reset(token)
 
+    def _get(self, nodes: list[Node]) -> None:
+        """Have the results of what was requested, or an outcome for each."""
+        if self.source:
+            self.source.prepare(self, nodes)
+        for f in [self.ensure(n) for n in nodes]:
+            f.result()
+
     def wait(self, node: Node) -> Artifact:
         """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""
         r = self.ensure(node).result()
@@ -403,7 +413,7 @@ class Engine:
         if r.status == "infeasible":
             raise Infeasible(f"{node.kind._xf_kind} infeasible: {r.reason}")
         if r.status == "pending":
-            raise Pending(f"needs {node.name} built first (dynamic dependency)")
+            raise Pending(f"needs {node.name} built first (dynamic dependency)", node)
         raise Blocked(f"{node.name} {r.status}: {r.reason}")
 
     # ---- deciding and building -----------------------------------------------------
@@ -454,7 +464,18 @@ class Engine:
 
     def _advance(self, node: Node, waited: frozenset[str] = frozenset()) -> None:
         """Take `node`, which something needs, further: wait for what it needs in turn (`waited`:
-        what it has waited for already), then build it unless its result is there."""
+        what it has waited for already), then build it unless its result is there, or elsewhere."""
+        if self.source and node.result is None and not node.asked:
+            node.asked = True
+
+            def told(f: Future) -> None:
+                if isinstance(f.result(), Outcome):
+                    return self._finish(node, f.result())
+                node.fetched = f.result()
+                if node.fetched:
+                    self.decide(node, again=True)
+                self._advance(node, waited)
+            return self.executor.submit(lambda: self.source.find(self, node), {}).add_done_callback(told)
         try:
             needs = [d for d in self._needs(node) if d.id not in waited]
         except Exception as e:
@@ -546,17 +567,28 @@ class Engine:
         done = self.store.complete(node.id)   # those built while their inputs changed are never fresh
         node.status = "fresh" if node.fp in done and node.fp not in self.store.changed(node.id) else \
             self._why_not_fresh(node) if done else "missing"
-        forced = node.kind._xf_kind in self.force
+        forced = node.kind._xf_kind in self.force and not node.fetched
+        if self.pins and node.id in self.pins:   # what to build from was decided elsewhere
+            node.action, node.chosen_fp = "reuse", self.pins[node.id]
+            r = self.store.load(node.kind, node.id, node.chosen_fp)
+            return r if r or self.dry else Outcome("failed", f"the build {node.chosen_fp} to reuse isn't here")
         if node.status == "fresh" and not forced:
             r = self.store.load(node.kind, node.id, node.fp)
             if r is not None:
                 node.action, node.chosen_fp = "use", node.fp
+                if not self.dry:
+                    with contextlib.suppress(OSError):   # a store that can only be read
+                        self.store.use(node.id, node.fp)
                 return r
             node.status = "missing"  # stored result no longer matches its kind
         # outdated (only the rule's code changed): reused, with a warning at the end of the run;
         # stale (its inputs changed): rebuilt, unless sticky or --stale=reuse
-        if not forced and not self.renew and (node.status == "outdated" or node.status == "stale" and (
+        if not forced and not self.renew and self.pins is None and (
+                node.status == "outdated" or node.status == "stale" and (
                 self.stale == "reuse" or self.stale == "auto" and node.rule.sticky)):
+            if self.source and not node.fetched and self.source.find(self, node, reuse=True) is True:
+                node.fetched = True   # the exact result, from elsewhere
+                return self._decide(node)
             fp = self.store.latest(node.id)
             r = self.store.load(node.kind, node.id, fp) if fp else None
             if r is not None:
@@ -680,8 +712,7 @@ class Engine:
         with self._using():
             with ThreadPoolExecutor(max_workers=max(1, min(32, len(points)))) as pool:
                 planned = list(pool.map(request, points))
-            for f in [self.ensure(n) for n in planned if isinstance(n, Node)]:
-                f.result()
+            self._get([n for n in planned if isinstance(n, Node)])
         self._tell_outdated()
         return [(p, n, n.result) if isinstance(n, Node) else (p, None, n)
                 for p, n in zip(points, planned)]

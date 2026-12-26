@@ -71,11 +71,12 @@ class Flow:
 
     def rule(self, kind: type[Artifact], *, when: Any = None, version: Any = 0, sticky: bool = False,
              resources: dict[str, int] | None = None, name: str | None = None,
-             uses: list[Any] = ()) -> Callable:  # type: ignore[assignment]
-        """Decorator registering a rule function that plans `kind` (see spec §4.2)."""
+             uses: list[Any] = (), heavy: bool = False) -> Callable:  # type: ignore[assignment]
+        """Decorator registering a rule function that plans `kind` (see spec §4.2). `heavy`: its
+        results are worth fetching from other machines (`--workers`)."""
         def deco(fn: Callable) -> Callable:
             r = Rule(fn, kind, when, version, sticky, dict({"cpu": 1} if resources is None else resources),
-                     name or fn.__qualname__, uses)
+                     name or fn.__qualname__, uses, heavy)
             self._check_resources(f"rule {r.name}", r.resources)
             if any(x.name == r.name for x in self.rules):
                 raise FlowError(f"duplicate rule name {r.name!r} (rules are named after their "
@@ -197,7 +198,7 @@ class Flow:
         def rule(r: Rule) -> dict[str, Any]:
             return {"name": r.name, "module": r.fn.__module__, "doc": inspect.getdoc(r.fn) or "",
                     "when": [getattr(w, "__name__", repr(w)) for w in r.when],
-                    **({"kind": r.kind._xf_kind, "sticky": r.sticky} if r.kind else {}),
+                    **({"kind": r.kind._xf_kind, "sticky": r.sticky, "heavy": r.heavy} if r.kind else {}),
                     "resources": r.resources}
         return {
             "groups": {k: {"doc": doc(g.root), "default": g.default,

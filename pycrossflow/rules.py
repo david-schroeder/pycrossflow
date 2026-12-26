@@ -48,7 +48,11 @@ class Blocked(FlowError):
 
 
 class Pending(FlowError):
-    """Dry run: a dynamic dependency would have to be built first."""
+    """Dry run: a dynamic dependency (`.node`) would have to be built first."""
+
+    def __init__(self, msg: str, node: Any = None):
+        super().__init__(msg)
+        self.node = node
 
 
 class Outcome:
@@ -223,11 +227,11 @@ class Rule:
     `when` holds."""
 
     def __init__(self, fn: Callable, kind: type[Artifact] | None, when: Any, version: Any,
-                 sticky: bool, resources: dict[str, int], name: str, uses: Any = ()):
+                 sticky: bool, resources: dict[str, int], name: str, uses: Any = (), heavy: bool = False):
         if kind is not None and not (isinstance(kind, type) and issubclass(kind, Artifact)):
             raise FlowError(f"rule {name}: {kind!r} is not an Artifact subclass")
         self.fn, self.kind, self.version, self.sticky = fn, kind, version, sticky
-        self.resources, self.name = resources, name
+        self.resources, self.name, self.heavy = resources, name, heavy
         self.when = list(when) if isinstance(when, (list, tuple)) else [] if when is None else [when]
         for w in self.when:
             if isinstance(w, type) and not issubclass(w, Group) or not callable(w):

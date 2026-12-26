@@ -53,20 +53,21 @@ def project(root: Path, during=lambda: None):
     return flow
 
 
-def two_versions_of_dep(root: Path) -> None:
-    """Dep built as "new", its latest build, and before that as "old", which the sources are again."""
-    for text in ("old", "new", "old"):
-        (root / "src.txt").write_text(text)
-        project(root).get(Dep)
+def dep_as(root: Path, text: str) -> None:
+    (root / "src.txt").write_text(text)
+    project(root).get(Dep)
 
 
 def refused(root: Path) -> None:
+    """Meanwhile, Dep is built with other sources, so that no `latest` names what is being read."""
+    dep_as(root, "new")
+    (root / "src.txt").write_text("old")
     with pytest.raises(FlowError, match="in use"):
         Store(root).gc()
 
 
 def test_gc_leaves_a_running_build_and_what_it_reads_alone(tmp_path):
-    two_versions_of_dep(tmp_path)
+    dep_as(tmp_path, "old")
     top = project(tmp_path, during=lambda: refused(tmp_path)).get(Top)
     assert top.f.read_text() == "oldtop"
     kept, removed = Store(tmp_path).gc()            # afterwards it runs, and keeps what Top was made from
@@ -74,8 +75,30 @@ def test_gc_leaves_a_running_build_and_what_it_reads_alone(tmp_path):
 
 
 def test_gc_leaves_a_running_action_alone(tmp_path):
-    two_versions_of_dep(tmp_path)
+    dep_as(tmp_path, "old")
     assert project(tmp_path, during=lambda: refused(tmp_path)).do("look") == "oldx"
+
+
+def test_gc_keeps_what_was_used_last(tmp_path):
+    dep_as(tmp_path, "old")
+    dep_as(tmp_path, "new")
+    dep_as(tmp_path, "old")   # there already
+    assert Store(tmp_path).gc() == (1, 1)
+    assert project(tmp_path).plan(Dep)[0].status == "fresh"
+
+
+def test_looking_changes_nothing_and_a_store_that_is_only_read_works(tmp_path, monkeypatch):
+    dep_as(tmp_path, "old")
+    dep_as(tmp_path, "new")
+    (tmp_path / "src.txt").write_text("old")
+    latest = lambda: {p: p.read_text() for p in (tmp_path / "build/store").glob("*/latest")}
+    before = latest()
+    assert project(tmp_path).plan(Dep)[0].status == "fresh" and latest() == before
+
+    def readonly(*a):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(Store, "use", readonly)
+    assert project(tmp_path).get(Dep).f.read_text() == "old" and latest() == before
 
 
 def test_gc_runs_again_after_a_failure(tmp_path):

@@ -47,11 +47,18 @@ class Store:
         return {p.parent.name for p in (self.dir / id).glob(f"*/{CHANGED}")}
 
     def latest(self, id: str) -> str | None:
-        """fp of the most recent completed build of `id`."""
+        """fp of the completed build of `id` that was most recently built or used."""
         try:
             return (self.dir / id / "latest").read_text().strip()
         except OSError:
             return None
+
+    def use(self, id: str, fp: str) -> None:
+        """Make the entry (id, fp) the `latest` of `id`, if it isn't."""
+        if self.latest(id) != fp:
+            tmp = self.dir / id / f".latest.{os.getpid()}.tmp"
+            tmp.write_text(fp)
+            os.replace(tmp, self.dir / id / "latest")
 
     def entries(self) -> dict[str, dict[str, Any]]:
         """id -> the meta.json of its latest entry, for every stored id."""
@@ -164,6 +171,7 @@ class Store:
                       **({"key": d.key} if d.changed_key else {})} for d in node.deps],
             "point": node.point.recipe(), "start": t0, "seconds": round(time.time() - t0, 3),
             "host": socket.gethostname(), "pycrossflow": VERSION,
+            "place": {"root": str(self.root), "store": str(self.dir), "home": os.path.expanduser("~")},
             **({"inputs_changed": node.inputs_changed, "changed_key": node.changed_key}
                if node.changed_key else {})})
         if node.changed_key:   # before result.json, so that no process ever sees it as fresh
@@ -173,9 +181,7 @@ class Store:
         else:
             res = {"kind": node.kind._xf_kind, "fields": self._enc(fields(result), out)}
         write_json(out / "result.json", res)
-        tmp = out.parent / f".latest.{os.getpid()}.tmp"
-        tmp.write_text(node.fp)
-        os.replace(tmp, out.parent / "latest")
+        self.use(node.id, node.fp)
 
     def fail(self, node: Any, out: Path) -> Path:
         """Move a failed build's out dir to `failed/<kind>-<id>-<ts>/`."""
@@ -194,8 +200,8 @@ class Store:
         return d
 
     def gc(self) -> tuple[int, int]:
-        """Mark-and-sweep: keep entries reachable from `latest` via meta.json deps; clear
-        failed/ and work/. Refused while a build or an action uses the store.
+        """Mark-and-sweep: keep entries reachable from `latest` via meta.json deps; clear failed/,
+        work/ and runs/ (share/). Refused while a build or an action uses the store.
 
         Returns (kept, removed) entry counts.
         """
@@ -223,6 +229,6 @@ class Store:
             removed += len(gone)
             if not any(e.is_dir() for e in d.iterdir()):
                 shutil.rmtree(d)
-        shutil.rmtree(self.base / "failed", ignore_errors=True)
-        shutil.rmtree(self.base / "work", ignore_errors=True)
+        for d in ("failed", "work", "runs"):
+            shutil.rmtree(self.base / d, ignore_errors=True)
         return sum((self.dir / i / fp).is_dir() for i, fp in keep), removed   # a dep nothing needed may be absent

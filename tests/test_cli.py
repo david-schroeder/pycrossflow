@@ -242,7 +242,7 @@ def test_describe_and_ls_json(example, capsys):
     assert set(desc["kinds"]) == set(flow.kinds) and len(desc["rules"]) == len(flow.rules)
     implement = next(r for r in desc["rules"] if r["name"] == "implement")
     assert implement == {"name": "implement", "module": "crossflow", "doc": "", "when": ["Fpga"],
-                         "kind": "bitstream", "sticky": True, "resources": {"cpu": 8, "vivado": 1}}
+                         "kind": "bitstream", "sticky": True, "heavy": False, "resources": {"cpu": 8, "vivado": 1}}
     assert main(["ls", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == desc
 

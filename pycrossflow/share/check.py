@@ -7,7 +7,7 @@ import re
 from pathlib import Path, PurePath
 from typing import Any, Iterator, NamedTuple
 
-from .rules import Artifact, fields
+from ..rules import Artifact, fields
 
 SAME_EVERYWHERE = ("/nix/store/",)   # paths that name their contents: the same on every machine
 PACKED = {b"PK\x03\x04": "zip", b"\x1f\x8b": "gzip", b"\xfd7zXZ": "xz", b"\x28\xb5\x2f\xfd": "zstd", b"BZh": "bzip2",
@@ -19,7 +19,7 @@ class Found(NamedTuple):
     `path` itself, and how many such paths are there (`count`)."""
     where: str
     path: str
-    count: int = 1
+    count: int = 1   # type: ignore[assignment]   # (hides tuple.count)
 
 
 def _leaves(v: Any) -> Iterator[Any]:
@@ -35,15 +35,18 @@ def _leaves(v: Any) -> Iterator[Any]:
 
 
 class Checker:
-    """Searches artifacts for paths into this machine's project (`root`), its store (`base`) and
-    the user's home directory."""
+    """Searches artifacts for paths into a machine's project (`root`), its store (`base`) and the
+    user's home directory there (default: here), and notes which entries they name (`refs`)."""
 
-    def __init__(self, root: Path, base: Path):
+    entry = re.compile(rb"/([0-9a-f]{20})/([0-9a-f]{20})(?![0-9a-f])")
+
+    def __init__(self, root: Path, base: Path, home: str | None = None):
+        self.refs: set[tuple[str, str]] = set()
         self.store = (base / "store").resolve()
         self.inside = (root.resolve(), self.store)
         # longest first, as `root` as given (a symlink, say) and as it is; none matches `soc2` for `soc`
         places = sorted({os.path.abspath(p) for p in (root, root.resolve(), base, base.resolve())}, key=len, reverse=True)
-        home = os.path.join(os.path.expanduser("~"), "")
+        home = os.path.join(home or os.path.expanduser("~"), "")
         self.rx = re.compile(b"(?:" + b"|".join(re.escape(os.fsencode(p)) for p in places) + rb")(?![\w.-])"
                              + (b"|" + re.escape(os.fsencode(home)) if home != "/" else b""))
 
@@ -58,19 +61,22 @@ class Checker:
             for x in _leaves(v):
                 if isinstance(x, PurePath):   # stored relative, unless it points out of project and store
                     p = Path(x)
+                    self._note(os.fsencode(p))
                     if p.is_relative_to(a.out):
                         files |= dict.fromkeys(self._files(p))
                     elif not any(p.is_relative_to(d) for d in self.inside) and not str(p).startswith(SAME_EVERYWHERE):
                         hits.append(str(p))
                 elif isinstance(x, str):
-                    hits += [self._path(x.encode(errors="surrogateescape"), m.start()) for m in
-                             self.rx.finditer(x.encode(errors="surrogateescape"))]
+                    text = x.encode(errors="surrogateescape")
+                    self._note(text)
+                    hits += [self._path(text, m.start()) for m in self.rx.finditer(text)]
             if hits:
                 found.append(Found(f"field {name}", hits[0], len(hits)))
         for f in files:
             name = f.relative_to(a.out).as_posix()
             if f.is_symlink():
                 to = os.readlink(f)
+                self._note(os.fsencode(to))
                 if os.path.isabs(to) and not to.startswith(SAME_EVERYWHERE):
                     found.append(Found(f"{name} (symlink)", to))
             elif f.is_file() and f.stat().st_size:
@@ -78,12 +84,16 @@ class Checker:
                     if any(m[:len(k)] == k for k in PACKED):
                         packed.append(name)
                         continue
+                    self._note(m)
                     at = [x.start() for x in self.rx.finditer(m)]
                     if at:
                         line = m[:at[0]].count(b"\n") + 1
                         kind = "binary" if b"\0" in m[:8192] else f"line {line}"
                         found.append(Found(f"{name} ({kind})", self._path(m, at[0]), len(at)))
         return found, packed
+
+    def _note(self, data: Any) -> None:
+        self.refs |= {(i.decode(), fp.decode()) for i, fp in self.entry.findall(data)}
 
     @staticmethod
     def _files(p: Path) -> Iterator[Path]:

@@ -10,7 +10,7 @@ the build graph, and all sharing between points follows from the parameters each
 reads. A compiled benchmark that reads only `sw.*` is built once and shared by every CPU, cache size
 and target.
 
-- Python ≥ 3.11, standard library only. The core is about 2000 lines.
+- Python ≥ 3.11, standard library only. The core is about 2,300 lines.
 - Everything is declared in Python classes, with types. Typos fail before anything runs.
 - Identity follows reads, so caching is exact. Rerunning expensive steps is a policy you
   control (`sticky`, `--stale`, `--rebuild`).
@@ -317,6 +317,31 @@ That's the core. The patterns below are all built from rules and points.
 
   pycrossflow ships no pool. `flock`ed slot files in a shared directory are one way to
   build it (spec §7).
+- **Several machines.** Tag the rules whose results take long, and name the machines on the
+  command line; the project itself knows nothing about them:
+
+  ```python
+  @flow.rule(Bitstream, heavy=True, resources={"cpu": 8, "vivado": 1})
+  ```
+
+  ```
+  $ xflow get bitstream --workers lab1,lab2     # fetch it if one of them has it, else build it here
+  $ xflow get bitstream --on lab1               # build what is missing on lab1, and fetch it
+  ```
+
+  This needs SSH access with a key, and on every machine the same sources in a checkout with
+  pycrossflow (say, in a venv in the project). `lab1` means the same place below the home
+  directory as here; otherwise write `lab1:/work/soc`.
+  - pycrossflow compares hashes: a result is fetched only if it was made from exactly the sources
+    here, and `--on` refuses to build if lab1's differ, naming the file, parameter or rule.
+  - Heavy inputs that are here are sent to lab1. Small things are built where they are needed.
+  - The run on lab1 survives a broken connection; the same command joins it again. `--detach`
+    doesn't wait at all. Ctrl+C stops it.
+  - `--dry` shows what would come from where.
+  - If the tools come from a Nix flake, tell where it is:
+    `export XFLOW_SHELL="nix develop ~/eda-flake --command"`.
+  - Results have to work anywhere, so see "Results that can move" above.
+
 - **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
   `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
   goes to the job's `crossflow.log`. What Python code prints in a job goes there too, so
@@ -343,14 +368,15 @@ xflow show cycles sw.bench=coremark
 
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
+          [--workers M1,M2] [--on M [--detach]]   # results from other machines, and builds there
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree;
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
-xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # one point
+xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--workers ...] [--on ...]   # one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results, which tie them to this machine
-xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/; not while something builds
+xflow gc                         # keep what `latest` entries reach; delete the rest, failed/, work/ and runs/; not while something builds
 ```
 
 Global option: `-f PATH` selects the project file. By default, `crossflow.py` is found by
@@ -381,7 +407,7 @@ put it elsewhere, for instance to share one between checkouts.
 
 ```
 store/<id>/<fp>/    out dir: outputs, result.json (written last: completion marker), meta.json, crossflow.log
-store/<id>/latest   fp of the most recent build
+store/<id>/latest   fp of the build last built or used
 store/<id>/.lock    flock; builds of one id are serialized across processes
 failed/<kind>-<id>-<ts>/
 ```
@@ -390,6 +416,16 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.2
+
+1.3 shares heavy results between machines (`heavy=True`, `--workers`, `--on`; see "Several
+machines" above). Nothing needs doing, and existing builds stay fresh; adding `heavy=True` to a
+rule changes no hash.
+
+- **`xflow gc` keeps what the sources make now.** After you undid a change, the result for the
+  current sources was there and used, but `gc` deleted it in favour of the one built last.
+  Now a result counts as the latest when it is used, too.
 
 ## Upgrading from 1.2.0
 

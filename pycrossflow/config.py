@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 from typing import Any, Callable, TypeVar, overload
 
 T = TypeVar("T")
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 SCALARS = (str, int, float, bool)
 RESERVED_FIELDS = ("implies", "variant")
 
@@ -28,7 +28,7 @@ class ConfigError(FlowError):
     """Invalid configuration: a declaration, key, variant name or value."""
 
 
-_say_lock = threading.Lock()
+_say_lock = threading.RLock()   # Ctrl+C may come while it is held
 
 
 def say(msg: str) -> None:

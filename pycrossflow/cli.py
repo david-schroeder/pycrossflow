@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from . import term
-from .check import Checker
 from .config import ConfigError, FlowError, Schema, assignments, is_container, strip_optional, suggest, tname
 from .engine import Engine, Node
 from .flow import Flow, load
@@ -116,6 +115,17 @@ def _policy(a: argparse.Namespace) -> dict[str, Any]:
     return {"stale": a.stale, "force": [k for k in parts if k and k != "*"], "renew": "*" in parts}
 
 
+def _source(flow: Flow, a: argparse.Namespace) -> Any:
+    """What --workers and --on make the engine ask before it builds; None without them."""
+    workers, on = getattr(a, "workers", None), getattr(a, "on", None)
+    if not (workers or on):
+        if getattr(a, "detach", False):
+            raise FlowError("--detach leaves a run on another machine, so it needs --on")
+        return None
+    from .share.source import Source
+    return Source(flow.root, workers, on, detach=getattr(a, "detach", False), jobs=a.jobs, file=a.file)
+
+
 def _graph(eng: Engine) -> None:
     print(term.table([[(n.kind._xf_kind, "label"), (n.id[:12], "dim"), (_status(n, n.result, True), "status"),
                        (_point(n.point.recipe()), "dim")] for n in eng.graph()], header=["kind", "id", "status", "point"], indent=0))
@@ -143,7 +153,7 @@ def cmd_get(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow get`: build (or with --dry, plan) KIND at every requested point."""
     kind = flow.kind(a.kind)
     points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
-    eng = Engine(flow, **_policy(a), jobs=a.jobs, dry=a.dry)
+    eng = Engine(flow, **_policy(a), jobs=a.jobs, dry=a.dry, source=_source(flow, a))
     with _results_only_on_stdout():
         rows = eng.run(kind, points)
     if a.dry:
@@ -179,8 +189,7 @@ def cmd_do(flow: Flow, a: argparse.Namespace) -> int:
     points, swept = flow.expand(parse_assignments(flow.schema(), a.assign))
     if len(points) != 1:
         raise FlowError(f"an action takes one point, got {len(points)} (swept: {', '.join(swept)})")
-    eng = Engine(flow, **_policy(a),
-                 jobs=a.jobs, dry=a.dry)
+    eng = Engine(flow, **_policy(a), jobs=a.jobs, dry=a.dry, source=_source(flow, a))
     try:
         with _results_only_on_stdout():
             run = eng.action(action, points[0])
@@ -494,6 +503,7 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
 def cmd_check(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow check [KIND ...]`: absolute paths left in stored results (each artifact's latest
     build): in their fields, and in the files of theirs the fields point to."""
+    from .share.check import Checker
     store, checker = Store(flow.root), Checker(Path(flow.root), Store(flow.root).base)
     metas = store.entries()
     kinds = [flow.kind(k)._xf_kind for k in a.kinds] or list(flow.kinds)
@@ -549,6 +559,11 @@ def main(argv: list[str] | None = None) -> int:
                        help="renew what isn't fresh (outdated, and stale ones, sticky too); "
                             "with kinds: rebuild those, even when fresh")
         g.add_argument("-j", dest="jobs", type=int, help="cpu capacity")
+        g.add_argument("--workers", metavar="M1,M2",
+                       help="fetch heavy results from these machines rather than build them "
+                            "(HOST for the same place below the home directory, or HOST:PATH)")
+        g.add_argument("--on", metavar="M", help="build what is missing on this machine, and fetch it")
+        g.add_argument("--detach", action="store_true", help="with --on: don't wait for it; the same command fetches it later")
     sh = sub.choices["show"]
     sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")
     sh.add_argument("--part", action="append", metavar="PART",
@@ -577,7 +592,8 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(a, "link", None):
         a.link = os.path.abspath(a.link)
     try:
-        flow = load(a.file and os.path.abspath(a.file))
+        a.file = a.file and os.path.abspath(a.file)
+        flow = load(a.file)
         return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "check": cmd_check, "gc": cmd_gc}[a.cmd](flow, a)
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)

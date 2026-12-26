@@ -128,6 +128,6 @@ def test_ctrl_c_exits_130_without_traceback(tmp_path):
     os.killpg(proc.pid, signal.SIGINT)                             # what Ctrl+C sends
     out, err = proc.communicate(timeout=10)
     assert proc.returncode == 130, err
-    assert "Traceback" not in err and "interrupted; unfinished builds" in err
+    assert "\nTraceback" not in err and "interrupted; unfinished builds" in err   # (the job's log may be quoted)
     p = xflow(tmp_path, "get", "r", "p.mode=sleep", "--dry")
     assert "missing -> build" in p.stdout
