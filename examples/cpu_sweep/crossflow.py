@@ -148,7 +148,7 @@ def run_bench(c):
         return Cycles(cycles=int(log.rsplit("cycles=", 1)[1].split()[0]))
     return run
 
-@flow.rule(Bitstream, when=Fpga, sticky=True, resources={"cpu": 8, "vivado": 1})
+@flow.rule(Bitstream, when=Fpga, sticky=True, heavy=True, resources={"cpu": 8, "vivado": 1})
 def implement(c):
     fl, impl = c.need(Filelist), c[Impl]
     part, directive, seed = c[Fpga].part, impl.directive, impl.seed

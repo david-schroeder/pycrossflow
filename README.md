@@ -349,6 +349,25 @@ That's the core. The patterns below are all built from rules and points.
     `export XFLOW_SHELL="nix develop ~/eda-flake --command"`.
   - Results have to work anywhere, so see "Results that can move" above.
 
+- **Several people.** Those who work on the same project share a folder, the hub, on any machine
+  that all of them reach with SSH:
+
+  ```
+  $ ssh srv 'mkdir /srv/soc-hub && chgrp asic /srv/soc-hub && chmod 2775 /srv/soc-hub'    # once
+  $ xflow get bitstream --hub srv:/srv/soc-hub                    # fetch it, or build it here
+  $ xflow get bitstream --hub srv:/srv/soc-hub --on lab1,lab2     # or build it on lab1 or lab2
+  bitstream 3908a3c22d33: being built by ann@desk7 on lab1; waiting for it (--rebuild bitstream doesn't)
+  $ xflow gc --hub srv:/srv/soc-hub --days 60                     # now and then
+  ```
+
+  - The heavy results that a command used are on the hub afterwards, whoever built them and
+    wherever. To share what you have already, give the same command with `--hub`.
+  - What somebody else is building is waited for. If they give up, you build it.
+  - Copies between lab1 and the hub pass through your machine, unless both are on the same one. So a
+    hub on the biggest worker, or in a folder that is mounted here, saves the most time.
+  - Whoever can write to the hub can give you a result; share it with people you trust.
+  - Nobody wants to type this: `alias xget='xflow get --hub srv:/srv/soc-hub --on lab1,lab2'`.
+
 - **Tools that start themselves.** For launchers that don't use `sh()`, such as notcl's
   `TclTool.cmdline()`, wrap the command line with `logged(cmd)`: inside a job the tool's output
   goes to the job's `crossflow.log`. What Python code prints in a job goes there too, so
@@ -376,6 +395,7 @@ xflow show cycles sw.bench=coremark
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
           [--workers M1,M2] [--on M1,M2 [--detach]]   # results from other machines, and builds there
+          [--hub HOST:PATH]        # heavy results shared with other people
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree;
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
@@ -383,6 +403,7 @@ xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--wor
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results, which tie them to this machine
+xflow gc --hub HOST:PATH --days N   # what nobody has used for N days
 xflow gc [--on M1,M2]            # keep what `latest` entries reach; delete the rest, failed/, work/ and runs/; not while something builds
 xflow runs [M1,M2] [--stop RUN | --log RUN] [--json]   # what was started with --on, and what is in use there
 ```
@@ -424,6 +445,14 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.4
+
+2.0 lets several people share heavy results and builds, with `--hub`. It is a beta: tell what is
+missing. Nothing needs doing, and results built with 1.\* stay fresh. All machines need the same
+version.
+
+- `Engine(source=)`, if you wrote such an object yourself: it needs a `finish()`.
 
 ## Upgrading from 1.3
 

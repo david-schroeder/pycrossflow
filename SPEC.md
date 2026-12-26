@@ -142,7 +142,7 @@ class Simulator(Artifact):
 
 ### 4.2 Declaration
 ```python
-@flow.rule(Bitstream, when=Fpga, sticky=True, resources={"cpu": 8, "vivado": 1})
+@flow.rule(Bitstream, when=Fpga, sticky=True, heavy=True, resources={"cpu": 8, "vivado": 1})
 def implement(c):
     fl = c.need(Filelist)
     part, seed = c[Fpga].part, c[Impl].seed
@@ -322,6 +322,7 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
           [--workers M1,M2] [--on M1,M2 [--detach]]   # results from other machines, and builds there (§8.5)
+          [--hub HOST:PATH]        # heavy results shared with others (§8.5)
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--workers ...] [--on ...]   # §4.8; one point
@@ -329,6 +330,7 @@ xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by m
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results; exit code 1 if there are any
 xflow gc [--on M1,M2]            # mark-and-sweep (§6), here or on those machines
+xflow gc --hub HOST:PATH --days N   # remove what nobody has used for N days from a hub (§8.5)
 xflow runs [M1,M2] [--stop RUN | --log RUN] [--json]   # what was started with --on (§8.5)
 ```
 Output is meant for reading:
@@ -382,9 +384,9 @@ tests/  examples/cpu_sweep/
 ```
 
 ### 8.5 Several machines
-A command can use other machines' stores and build on another machine. It says so itself, with `--workers` and `--on`; the project doesn't know about machines. Without these options nothing here is loaded or changes anything.
+A command can use other machines' stores, build on another machine, and share heavy results with other people. It says so itself, with `--workers`, `--on` and `--hub`; the project doesn't know about machines. Without these options nothing here is loaded or changes anything.
 
-**Assumptions.** Every machine has a checkout of the project with the same sources and flow code, the same pycrossflow version and the tools, and could run every rule. Paths may differ. The machine where the command runs has SSH access (keys, no password) to the others and does all copying; they never contact each other or it. They need `sh`, `tar` and `flock` (util-linux).
+**Assumptions.** Every machine has a checkout of the project with the same sources and flow code, the same pycrossflow version and the tools, and could run every rule. Paths may differ. The machine where the command runs has SSH access (keys, no password) to the others and does all copying; they never contact each other or it. They need `sh`, `tar` and `flock` (util-linux or busybox).
 
 **Naming one.** `HOST:PATH` is a checkout on `HOST`, whatever `ssh HOST` reaches. `HOST` alone means the same place below the home directory as here. A `PATH` with a slash is another checkout on this machine, and `.` is this one. The store there is its `build/`, or `$CROSSFLOW_STORE` as a login sets it.
 
@@ -409,6 +411,16 @@ A command can use other machines' stores and build on another machine. It says s
 **Sharing a machine.** Runs started with `--on` share the capacities of the machine they are on, whoever started them and from whichever checkout or project: each build waits until the `resources` its rule declares are free, in the order the builds came. A big one isn't overtaken, so it can't starve. This is on top of the flow's own `hold`. What is built without `--on` isn't counted. The queue is a folder of locked files, `/tmp/xflow-queue` (or `$XFLOW_QUEUE`, as set there): the kernel drops the locks of a process that dies.
 
 **`xflow runs M1,M2`** (without a name: this machine) shows for each machine what is in use, the runs of this project (running, done or failed; who started them, when, and what they build) and the builds that are running or waiting, those of other projects included. `--log RUN` prints what a run says until it ends, `--stop RUN` ends it, also somebody else's. `RUN` can be shortened. `xflow gc --on M1,M2` cleans up the stores there, runs that ended included.
+
+**`--hub HOST:PATH`** names a folder that several people's commands share (or a `PATH` on this machine, such as a mounted share). It is no checkout, and nothing of pycrossflow runs there: `sh`, `tar` and `flock` are enough. An empty folder becomes a hub when it is first used; any other is refused.
+- **Fetching.** The hub is asked for `heavy` results like a worker is, before `--workers` and `--on`.
+- **Giving.** The heavy results that a command used are on the hub afterwards, whichever machine built them: those that were here already, too, and with `--on` also those that stay on `M`. Entries that they name come along. Outdated and stale ones aren't given, nor those whose inputs changed while they were built (or that name such a one). Copying goes on beside the builds, one entry after another; the command ends when it is done. An entry is put in its place only once both ends say that all of it was copied. If that fails, it is a warning, and the same command tries again.
+- **An entry never changes** once it is there. If two people built the same, the first one stays, also after `--rebuild`. The latest build of an id is each store's own affair; a hub has none.
+- **Claims.** Before a command builds a heavy artifact it says so on the hub, and others who need it wait for it, being told who builds it and where. If the build fails or is stopped, one of them builds it. A claim is one command's. It holds for 10 minutes and is renewed while the command runs, so one left by a crash runs out; in the same checkout it isn't waited for at all. With `--detach` it is the checkout's and holds for a day, also if the run fails or is stopped, unless the same command is given again. Kinds named by `--rebuild` neither wait nor claim.
+- **No deadlock.** With `--on` a command claims all that it is about to build there, or nothing: it waits first, then looks again at what is left. Without, it claims an artifact before it asks for its inputs, so whoever waits holds only claims on what is further up.
+- **Cleaning.** `xflow gc --hub HOST:PATH --days N` removes the entries that nobody has used for `N` days: put there, fetched, or needed in a command with this `--hub`. Using an entry counts for those that it names, too. It waits for copies that are going on.
+- **Access.** Everybody needs to write there: make the folder with `chgrp GROUP` and `chmod 2775`. What is put there may be written by the group. Whoever can write there can give everybody else a result, so share it only with people you would run code from.
+- If it can't be reached, or stops working, the command goes on without it, with a warning.
 
 **`$XFLOW_SHELL`** is put before the command that runs on `M`, for tools that come with an environment: `XFLOW_SHELL="nix develop ~/eda-flake --command"`. The command is started by the login shell, in the checkout, with the Python of the same virtual environment as here (its path relative to the project), or `python3` outside of one.
 
@@ -598,7 +610,7 @@ def run_bench(c):
         return Cycles(cycles=int(log.rsplit("cycles=", 1)[1].split()[0]))
     return run
 
-@flow.rule(Bitstream, when=Fpga, sticky=True, resources={"cpu": 8, "vivado": 1})
+@flow.rule(Bitstream, when=Fpga, sticky=True, heavy=True, resources={"cpu": 8, "vivado": 1})
 def implement(c):
     fl, impl = c.need(Filelist), c[Impl]
     part, directive, seed = c[Fpga].part, impl.directive, impl.seed

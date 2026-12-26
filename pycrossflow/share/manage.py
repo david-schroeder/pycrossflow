@@ -5,14 +5,16 @@ import argparse
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable
 
 from .. import term
 from ..config import FlowError
 from ..flow import Flow
+from .hub import Hub
 from .place import REPLY, Place
 from .queue import used
-from .source import attempt, places
+from .source import attempt, me, places
 
 
 def _each(flow: Flow, names: str, fn: Callable[[Place], Any]) -> list[tuple[Place, Any]]:
@@ -60,7 +62,7 @@ def runs(flow: Flow, a: argparse.Namespace) -> int:
         busy, waiting = used(s["builds"]), sum(not b["runs"] for b in s["builds"])
         print(f"{term.head(w.name)}  " + ", ".join(f"{busy.get(k, 0)}/{v} {k}" for k, v in s["caps"].items()) + " in use"
               + (f", {waiting} waiting" if waiting else ""))
-        rows = [[(r["run"], "dim"), (r["state"], "status"), (_want(r["want"]), "label"), (r["by"], "value"),
+        rows: list[list[term.Cell] | str] = [[(r["run"], "dim"), (r["state"], "status"), (_want(r["want"]), "label"), (r["by"], "value"),
                  (_since(r["since"]), "dim")] for r in s["runs"]]
         rows += [[("build", "dim"), ("running" if b["runs"] else "waiting", "status"), (b["label"], "label"), (b["by"], "value"),
                   (_since(b["since"]), "dim")] for b in s["builds"]]
@@ -70,7 +72,17 @@ def runs(flow: Flow, a: argparse.Namespace) -> int:
 
 
 def gc(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow gc` on other machines."""
+    """`xflow gc` on other machines, or on a hub."""
+    if a.hub:
+        if a.on or a.days is None or a.days < 0:
+            raise FlowError("which results are to go? `xflow gc --hub HOST:PATH --days N`: those nobody has used for N days")
+        hub = Hub(a.hub, Path(flow.root).resolve(), me())
+        if not hub.reach():
+            return 1
+        print(f"{hub.name}: {hub.clean(a.days)}")
+        return 0
+    if a.days is not None:
+        raise FlowError("--days is for --hub")
     done = _each(flow, a.on, lambda w: w.agent("gc", {"file": a.file}))
     for w, r in done:
         print(f"{w.name}: " + (f"kept {r[0]} entries, removed {r[1]}" if isinstance(r, list) else str(r or "can't be reached")))

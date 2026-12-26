@@ -102,6 +102,7 @@ class Store:
         """Empty out dir for a build of (id, fp); removes debris. Call under the lock."""
         d = self.dir / id / fp
         if d.exists():
+            (d / "result.json").unlink(missing_ok=True)   # first: who copies it meanwhile can tell (share/)
             shutil.rmtree(d)
         d.mkdir(parents=True)
         return d

@@ -1,6 +1,7 @@
 """What an engine asks before it builds: has another machine got the result, or shall one build it?"""
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -12,31 +13,35 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import VERSION, FlowError, H, canon, say, warn
+from ..config import VERSION, FlowError, H, canon, say
 from ..engine import Engine, Node
 from ..rules import Artifact, Outcome
-from .check import Checker
-from .place import LOST, REPLY, Lost, Place
+from .check import look, named
+from .hub import Hub
+from .place import ASK, LOST, REPLY, USE, Entry, Lost, Place
 from .queue import used
 
 
 class Source:
-    """The machines a command names: `workers`, asked for heavy results before those are built, and
-    `on`, one of which builds whatever is missing. An engine calls `prepare` with what was requested, then
-    `find` for each artifact that it needs and hasn't got."""
+    """The machines a command names: `workers`, asked for heavy results before those are built; `on`,
+    one of which builds whatever is missing; and `hub`, asked first, and given the heavy results that
+    the command used. An engine calls `prepare` with what was requested, then `find` for each
+    artifact that it needs and hasn't got, and `finish` in the end."""
 
     poll = 5.0         # seconds between two looks at a build that goes on elsewhere
     patience = 600.0   # seconds to try to get a lost connection back
+    away = 86400.0     # seconds that others leave a detached run to whoever started it
 
-    def __init__(self, root: Path, workers: str | None, on: str | None = None, *, detach: bool = False,
-                 jobs: int | None = None, file: str | None = None):
+    def __init__(self, root: Path, workers: str | None, on: str | None = None, hub: str | None = None, *,
+                 detach: bool = False, jobs: int | None = None, file: str | None = None):
         self.root = Path(root).resolve()
-        named = {(p.name, p.path): p for p in places(self.root, on) + places(self.root, workers)}   # each once
-        self.workers = list(named.values())
-        self.builders = [named[p.name, p.path] for p in places(self.root, on)]
+        once = {(p.name, p.path): p for p in places(self.root, on) + places(self.root, workers)}
+        self.by = me()
+        self.hub = Hub(hub, self.root, self.by) if hub else None
+        self.places = [*([self.hub] if self.hub else []), *once.values()]
+        self.builders = [once[p.name, p.path] for p in places(self.root, on)]
         self.on = self.builders[0] if len(self.builders) == 1 else None   # the one that builds, once it is chosen
         self.detach, self.jobs, self.file = detach, jobs, file and os.path.relpath(file, self.root)
-        self.by = me()
         self.tell: Callable[[str], None] = say   # where messages go
         self.lock = threading.Lock()
         self.there: dict[str, list[str]] = {}   # id -> its outcome, if any, of what `on` was asked for
@@ -45,7 +50,12 @@ class Source:
         self.choosing = threading.Lock()
         self.active: dict[str, Place] = {}   # the runs to stop on Ctrl+C
         self.stopped = threading.Event()   # by Ctrl+C
-        if self.builders and threading.current_thread() is threading.main_thread():
+        self.claimed: set[Entry] = set()   # on the hub, for what this command builds
+        self.renewing = False
+        self.shared: set[Entry] = set()       # what the hub has
+        self.copier = ThreadPoolExecutor(1)   # copies to the hub, one after another, while the builds go on
+        self.sharing: list[Future] = []       # what is to be copied there, now or once it is built
+        if (self.builders or self.hub) and threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGINT, self._interrupted)
 
     # ---- called by the engine --------------------------------------------------------
@@ -54,6 +64,8 @@ class Source:
         """Before the requested `nodes` are built: have `on` build them. Dry: tell what would happen."""
         for n in nodes:
             eng.decide(n)
+        if self.hub and not eng.dry and self.hub.reach():   # what is here already
+            self._share(eng, [n for n in eng.graph() if n.status == "fresh" and n.result is not None], [])
         need = [n for n in nodes if n.renews or n.result is None]
         if eng.dry:
             self._preview(eng, need)
@@ -67,7 +79,13 @@ class Source:
             return False
         try:
             if reuse or not self.builders:
-                return self._look(eng, node, wait=not reuse)
+                got = self._look(eng, node, wait=not reuse, claim=not reuse)
+                if self.hub and node.rule.heavy and not got and not reuse:   # built here
+                    done: Future = Future()
+                    self.sharing.append(done)
+                    assert node.fut
+                    node.fut.add_done_callback(lambda _: self._share(eng, [node], [node], done=done))
+                return got
             if node.id not in self.there:   # a result that a plan reads
                 self._together(eng, node)
             if node.fetched:
@@ -82,24 +100,43 @@ class Source:
         except Exception as e:
             return Outcome("failed", str(e) if isinstance(e, FlowError) else f"{type(e).__name__}: {e}")
 
+    def finish(self) -> None:
+        """Once everything is built: wait until the hub has it."""
+        while self.sharing:
+            self.sharing.pop().result()
+        self._release(self.claimed)
+
     # ---- results that are there --------------------------------------------------------
 
-    def _look(self, eng: Engine, node: Node, wait: bool = True) -> bool:
+    def _look(self, eng: Engine, node: Node, wait: bool = True, claim: bool = False) -> bool:
         """Fetch `node`, if it is heavy, from the first machine that has it, waiting for one that is
-        building it (not for those that may build: the one that does joins in)."""
+        building it (not for those that may build: the one that does joins in). `claim`: if none has
+        it, this one builds it, so tell the hub."""
         if not node.rule.heavy or node.kind._xf_kind in eng.force:
             return False
         assert node.fp
         waits: dict[Place, float] = {}   # since when a machine that was building it can't be reached
+        whose = ""
         while True:
-            busy = []
-            for w, state in self._ask(node):
+            if self.stopped.is_set():
+                raise FlowError("stopped")
+            if waits and node.fp in eng.store.complete(node.id) - eng.store.changed(node.id):
+                return True   # another command has built it here
+            busy, states = [], self._ask(node, claim)
+            if claim and (self.hub, "") in states:
+                self._hold({(node.id, node.fp)})
+            for w, state in states:
                 if state == "here" and self._fetch(eng, node, w):
+                    if w is not self.hub:
+                        self._share(eng, [*eng._below(node), node], [node], w)
                     return True
-                if state == "building" and w not in self.builders:
+                if state and state != "here" and w not in self.builders:
                     busy.append(w)
+                    if self._drop_abandoned(node, w, state):
+                        break
                     if w not in waits:
-                        self.tell(f"{node.name}: being built on {w.name}; waiting for it")
+                        whose = whose_build(w, state)
+                        self.tell(f"{node.name}: being built {whose}; waiting for it (--rebuild {node.kind._xf_kind} doesn't)")
                     waits[w] = 0.0
                 elif state is None and w in waits:
                     waits[w] = waits[w] or time.time()
@@ -107,15 +144,24 @@ class Source:
                         busy.append(w)
             if not busy or not wait:
                 if waits:
-                    self.tell(f"{node.name}: {next(iter(waits)).name} didn't finish it")
+                    self.tell(f"{node.name}: not finished {whose}")
                 return False
-            if self.stopped.wait(self.poll):
-                return False
+            self.stopped.wait(self.poll)
 
-    def _ask(self, node: Node) -> list[tuple[Place, str | None]]:
+    def _drop_abandoned(self, node: Node, place: Place, state: str) -> bool:
+        """Release the claim of a command in this checkout that was killed."""
+        if place is not self.hub or not self.hub.abandoned(key := state.split(" ")[1]):
+            return False
+        with contextlib.suppress(FlowError):
+            self.hub.release([(node.id, node.fp or "")], key)
+        return True
+
+    def _ask(self, node: Node, claim: bool = False) -> list[tuple[Place, str | None]]:
         """What each machine says about `node`, asked at the same time."""
-        with ThreadPoolExecutor(max(1, len(self.workers))) as pool:
-            return list(zip(self.workers, pool.map(lambda w: w.ask(node.id, node.fp) if w.reach() else None, self.workers)))
+        assert node.fp
+        fp = node.fp
+        with ThreadPoolExecutor(max(1, len(self.places))) as pool:
+            return list(zip(self.places, pool.map(lambda w: w.ask(node.id, fp, claim) if w.reach() else None, self.places)))
 
     def _fetch(self, eng: Engine, node: Node, place: Place) -> bool:
         """Copy `node`'s result from `place`, and the entries that its fields and files name; False
@@ -128,15 +174,18 @@ class Source:
         if not self._copy(eng, place, node.id, node.fp):
             return False
         self.tell(f"fetched {node.name} from {place.name}")
-        found, names = self._paths(eng, node.id, node.fp)
+        found, names = look(eng.flow, eng.store, node.id, node.fp)
         if found:
             self.tell(f"warning: {node.name} holds paths of the machine that built it, such as {found[0].path} in "
-                 f"{found[0].where}; if something fails over them, see `xflow check`")
+                      f"{found[0].where}; if something fails over them, see `xflow check`")
         todo = names
         while todo:
             i, fp = todo.pop()
-            if fp not in eng.store.complete(i) and self._copy(eng, place, i, fp):
-                todo |= self._paths(eng, i, fp)[1]
+            if fp not in eng.store.complete(i):
+                if self._copy(eng, place, i, fp):
+                    todo |= look(eng.flow, eng.store, i, fp)[1]
+                elif i in eng.nodes:   # else it may only look like one
+                    self.tell(f"warning: {node.name} names {eng.nodes[i].name}, which {place.name} hasn't got")
         return eng.store.load(node.kind, node.id, node.fp) is not None
 
     def _copy(self, eng: Engine, place: Place, id: str, fp: str) -> bool:
@@ -152,17 +201,77 @@ class Source:
                 if time.time() > end or self.stopped.wait(self.poll):
                     return False
 
-    @staticmethod
-    def _paths(eng: Engine, id: str, fp: str) -> tuple[list[Any], set[tuple[str, str]]]:
-        """For an entry here: the paths in it of the machine that built it, where there is nothing
-        here; and the entries that it names."""
-        meta = eng.store.meta(id, fp) or {}
-        a = eng.store.load(eng.flow.kind(meta["kind"]), id, fp)
-        if not isinstance(a, Artifact):
-            return [], set()
-        p = meta.get("place") or {"root": eng.root, "store": eng.store.dir, "home": None}
-        c = Checker(Path(p["root"]), Path(p["store"]).parent, p["home"])
-        return [f for f in c.artifact(a)[0] if not os.path.exists(f.path)], c.refs - {(id, fp)}
+    # ---- the hub -----------------------------------------------------------------------
+
+    def _share(self, eng: Engine, nodes: list[Node], built: list[Node], source: Place | None = None,
+               done: Future | None = None) -> None:
+        """Put the heavy ones of `nodes` that are up to date here (or at `source`) on the hub, in the
+        background, unless it has them. After that, others may build those of `built` that it still
+        hasn't got."""
+        hub, done = self.hub, done or Future()
+        if not hub:
+            return
+        self.sharing.append(done)
+        ours = {(n.id, n.fp): n for n in nodes if n.rule.heavy and n.fp}
+
+        def copy() -> None:
+            try:
+                asked = {e: USE for e in ours if e not in self.shared}
+                if not asked or self.stopped.is_set() or not hub.reach():
+                    return
+                states = hub.states(asked)
+                if states is None:
+                    raise FlowError(f"{hub.name} can't be reached")
+                here = {e for e, state in states.items() if state == "here"}
+                lacks = [e for e in asked if e not in here]
+                if source:
+                    reply = source.agent("names", {"file": self.file, "entries": lacks}) if lacks else []
+                    found = {(i, fp): {(x, y) for x, y in names} for i, fp, names in reply}
+                else:
+                    found = named(eng.flow, eng.store, lacks, pure=True)
+                here |= {e for e, state in (hub.states({e: ASK for e in found if e not in asked}) or {}).items() if state == "here"}
+                for e, names in found.items():
+                    if e not in here and not self.stopped.is_set():
+                        if e in ours:
+                            self.tell(f"sending {ours[e].name} to {hub.name}")
+                        hub.send(source or self._here(eng), *e, names)
+                        here.add(e)
+                self.shared |= here
+            except Exception as e:
+                if not self.stopped.is_set():
+                    self.tell(f"warning: {e}; the same command tries to share it again")
+            finally:
+                try:
+                    if not self.stopped.is_set():
+                        self._release({(n.id, n.fp or "") for n in built})
+                finally:
+                    done.set_result(None)
+        self.copier.submit(copy)
+
+    def _hold(self, entries: set[Entry]) -> None:
+        """Keep claims for as long as this command needs them."""
+        def renew() -> None:
+            while self.hub and not self.stopped.wait(self.hub.lease / 4):
+                with self.lock:
+                    self.renewing = bool(self.claimed)
+                    if not self.claimed:
+                        return
+                with contextlib.suppress(FlowError):
+                    self.hub.renew(set(self.claimed), self.hub.lease)
+        with self.lock:
+            self.claimed |= entries
+            first, self.renewing = not self.renewing, True
+        if first:
+            threading.Thread(target=renew, daemon=True).start()
+
+    def _release(self, entries: set[Entry]) -> None:
+        """Let others build what this command has claimed and not built."""
+        with self.lock:
+            entries = entries & self.claimed
+            self.claimed -= entries
+        if self.hub and entries:
+            with contextlib.suppress(FlowError):   # then the claims run out
+                self.hub.release(entries)
 
     # ---- building there ----------------------------------------------------------------
 
@@ -187,20 +296,55 @@ class Source:
 
     def _build(self, eng: Engine, nodes: list[Node]) -> None:
         """Have those of `nodes` that no machine has built on one, once it is certain that it would
-        build the same as this one."""
-        with ThreadPoolExecutor(32) as pool:
-            need = [n for n, got in zip(nodes, pool.map(lambda n: self._take(eng, n), nodes)) if not got]
-        if not need:
-            return
-        request = self._request(eng, need)
-        with self.choosing:
-            on, there = self._choose(eng, need, request)
-        building: set[str] = set()
-        for n in need:
-            self._provide(eng, on, n, there, building)
-        self.there |= dict.fromkeys([*building, *(n.id for n in need)], ["failed", "not built"])
-        if building:
-            self._run(on, request)
+        build the same as this one, and that nobody else is at it."""
+        seen: set[str] = set()      # what others were building, or had built
+        useless: set[str] = set()   # what the hub has, but can't be used
+        while True:
+            with ThreadPoolExecutor(32) as pool:
+                need = [n for n, got in zip(nodes, pool.map(lambda n: self._take(eng, n), nodes)) if not got]
+            if not need:
+                return
+            request = self._request(eng, need)
+            with self.choosing:
+                on, there = self._choose(eng, need, request)
+            build: dict[str, Node] = {}
+            send: dict[str, Node] = {}
+            for n in need:
+                self._sort(eng, n, there, build, send)
+            others = self._claim(on, [n for n in build.values() if n.rule.heavy and n.result is None and n.id not in useless
+                                      and not (eng.force and n.renews)])
+            if not others:
+                break
+            useless |= {i for i, state in others.items() if state == "here" and i in seen}
+            seen |= others.keys()
+            self.looked -= others.keys()   # wait for those, and see what is left to build then
+        self.there |= dict.fromkeys([*build, *(n.id for n in need)], ["failed", "not built"])
+        try:
+            for n in send.values():
+                self._send(eng, on, n)
+            if build:
+                self._run(on, request)
+        except BaseException:
+            self._release({(n.id, n.fp or "") for n in build.values()})
+            raise
+        if not self.detach:
+            self._share(eng, list({m.id: m for n in need for m in [*eng._below(n), n]}.values()), list(build.values()), on)
+
+    def _claim(self, on: Place, nodes: list[Node]) -> dict[str, str]:
+        """Tell the hub that `on` builds `nodes`; or, if it has some or others are building them, what it
+        says about those (by id)."""
+        if not self.hub or not nodes or not self.hub.reach():
+            return {}
+        self.hub.where = on.name
+        entries = {(n.id, n.fp) for n in nodes if n.fp}
+        try:
+            others = self.hub.claim(entries, self.away if self.detach else self.hub.lease, self.detach)
+        except FlowError as e:
+            self.tell(f"warning: {e}; going on without it")
+            return {}
+        if not others and not self.detach:   # else the claims stay when this command ends
+            self._hold(entries)
+        return {i: state for (i, _), state in others.items()}
 
     def _choose(self, eng: Engine, need: list[Node], request: dict[str, Any]) -> tuple[Place, dict[str, Any]]:
         """The machine to build on, and what it makes of `need`. Of several, it is the one that
@@ -242,8 +386,8 @@ class Source:
         raise AssertionError
 
     def _take(self, eng: Engine, node: Node) -> bool:
-        """Fetch a missing `node` if a machine has it; asks once."""
-        if node.id in self.looked or node.renews or node.result is not None:
+        """Fetch a missing `node` if a machine has it; asks once. Not if something below it is to be rebuilt."""
+        if node.id in self.looked or node.renews and eng.force or node.result is not None:
             return node.fetched
         self.looked.add(node.id)
         if self._look(eng, node):
@@ -286,28 +430,31 @@ class Source:
                                 "  Bring its checkout up to date with this one, or build without --on.")
         return reply["nodes"]
 
-    def _provide(self, eng: Engine, on: Place, node: Node, there: dict[str, Any], building: set[str]) -> None:
-        """Have `on` build `node`, or send it if it isn't to: what is heavy and is here or on another
-        machine, and what is reused though it isn't up to date."""
-        if node.id in building or there[node.id]["fresh"] and not node.renews:
+    def _sort(self, eng: Engine, node: Node, there: dict[str, Any], build: dict[str, Node], send: dict[str, Node]) -> None:
+        """Find out what `on` has to `build` for `node`, and what to `send` it instead: what is heavy and
+        is here or on another machine, and what is reused though it isn't up to date."""
+        if node.id in build or node.id in send or there[node.id]["fresh"] and not node.renews:
             return
         if (self._take(eng, node) or isinstance(node.result, Artifact)) and (node.rule.heavy or node.action == "reuse"):
-            return self._send(eng, on, node)
-        building.add(node.id)
+            send[node.id] = node
+            return
+        build[node.id] = node
         for d in node.deps:
-            self._provide(eng, on, d, there, building)
+            self._sort(eng, d, there, build, send)
 
     def _send(self, eng: Engine, on: Place, node: Node) -> None:
         """Copy `node`'s result, if it has one, to `on`, and the entries that its fields and files name."""
-        todo, sent = {(node.id, node.chosen_fp or "")}, set[tuple[str, str]]()
-        while todo:
-            e = todo.pop()
-            if e not in sent and e[1] in eng.store.complete(e[0]):
-                if not sent:
-                    self.tell(f"sending {node.name} to {on.name}")
-                on.send(eng.store, *e)
-                sent.add(e)
-                todo |= self._paths(eng, *e)[1]
+        found = named(eng.flow, eng.store, [(node.id, node.chosen_fp or "")])
+        if found:
+            self.tell(f"sending {node.name} to {on.name}")
+        for e in found:
+            on.send(self._here(eng), *e)
+
+    def _here(self, eng: Engine) -> Place:
+        """This machine's store, to copy from."""
+        here = Place(".", self.root)
+        here.base = str(eng.store.base)
+        return here
 
     def _run(self, on: Place, request: dict[str, Any]) -> None:
         """Start (or join) the run on `on` and show what it prints until it ends, also if the
@@ -353,7 +500,7 @@ class Source:
         """Ctrl+C: stop what this command runs elsewhere, too."""
         signal.signal(signal.SIGINT, signal.default_int_handler)
         self.stopped.set()
-        for w in self.workers:
+        for w in self.places:
             w.stop()
         for run, place in list(self.active.items()):
             self.tell(f"stopping the run on {place.name} (Ctrl+C again to leave it running)")
@@ -362,6 +509,8 @@ class Source:
                     self.tell(f"warning: {place.name}: it doesn't stop")
             except FlowError as e:
                 self.tell(f"warning: couldn't stop it: {e}")
+        if self.hub and self.claimed:   # without waiting: builds here go on until this ends
+            self.hub.release(self.claimed, wait=False)
         raise KeyboardInterrupt
 
     def _preview(self, eng: Engine, need: list[Node]) -> None:
@@ -372,9 +521,11 @@ class Source:
             if n.id in seen or n.result is not None and not n.renews:
                 return
             seen.add(n.id)
-            has = [w.name for w, s in self._ask(n) if s] if n.rule.heavy and n.kind._xf_kind not in eng.force else []
+            has = [(s != "here", w, s) for w, s in self._ask(n) if s] if n.rule.heavy and n.kind._xf_kind not in eng.force else []
             if has:
-                self.tell(f"{n.name}: would be fetched from {has[0]}")
+                _, w, s = min(has, key=lambda h: h[0])
+                self.tell(f"{n.name}: would be fetched from {w.name}" if s == "here" else
+                          f"{n.name}: being built {whose_build(w, s)}; would wait for it")
             else:
                 left.append(n)
                 for d in n.deps:
@@ -397,6 +548,12 @@ def me() -> str:
 def places(root: Path, names: str | None) -> list[Place]:
     """The machines of an option's value, `M1,M2,...`."""
     return [Place(w, Path(root).resolve()) for w in (names or "").split(",") if w]
+
+
+def whose_build(place: Place, state: str) -> str:
+    """Who is building what `place` says is being built, and where."""
+    _, _, who, where = [*state.split(" ", 3), "", "", ""][:4]
+    return f"on {place.name}" if not who else f"by {who}" + (f" on {where}" if where != "-" else "")
 
 
 def attempt(fn: Callable[[], Any]) -> Any:

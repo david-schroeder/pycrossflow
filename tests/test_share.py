@@ -263,7 +263,7 @@ def test_a_build_that_fails_elsewhere_is_done_here(lab, capfd):
     threading.Timer(0.5, p.kill).start()
     (r,), err = get(capfd, "netlist", "--workers", lab.spec("lab1"))
     p.wait()
-    assert "lab1 didn't finish it" in err and r["status"] == "built"
+    assert "not finished on lab1" in err and r["status"] == "built"
 
 
 def test_a_sweep_asks_once(lab, capfd):

@@ -116,14 +116,14 @@ def _policy(a: argparse.Namespace) -> dict[str, Any]:
 
 
 def _source(flow: Flow, a: argparse.Namespace) -> Any:
-    """What --workers and --on make the engine ask before it builds; None without them."""
-    workers, on = getattr(a, "workers", None), getattr(a, "on", None)
-    if not (workers or on):
-        if getattr(a, "detach", False):
-            raise FlowError("--detach leaves a run on another machine, so it needs --on")
+    """What --workers, --on and --hub make the engine ask before it builds; None without them."""
+    workers, on, hub = (getattr(a, k, None) for k in ("workers", "on", "hub"))
+    if getattr(a, "detach", False) and not on:
+        raise FlowError("--detach leaves a run on another machine, so it needs --on")
+    if not (workers or on or hub):
         return None
     from .share.source import Source
-    return Source(flow.root, workers, on, detach=getattr(a, "detach", False), jobs=a.jobs, file=a.file)
+    return Source(flow.root, workers, on, hub, detach=getattr(a, "detach", False), jobs=a.jobs, file=a.file)
 
 
 def _graph(eng: Engine) -> None:
@@ -531,8 +531,9 @@ def cmd_check(flow: Flow, a: argparse.Namespace) -> int:
 
 
 def cmd_gc(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow gc`: mark-and-sweep the store from all `latest` entries (with --on: on those machines)."""
-    if getattr(a, "on", None):
+    """`xflow gc`: mark-and-sweep the store from all `latest` entries (with --on: on those machines; with
+    --hub: what nobody uses there)."""
+    if a.on or a.hub or a.days is not None:
         from .share.manage import gc
         return gc(flow, a)
     kept, removed = Store(flow.root).gc()
@@ -574,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--on", metavar="M1,M2",
                        help="build what is missing on this machine, and fetch it; of several, on the first that is free "
                             "(`.`: on this one, in the background)")
+        g.add_argument("--hub", metavar="HOST:PATH",
+                       help="a folder shared with others: fetch heavy results from there, put those there that this command "
+                            "uses, and don't build what somebody else is building")
         g.add_argument("--detach", action="store_true", help="with --on: don't wait for it; the same command fetches it later")
     sh = sub.choices["show"]
     sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")
@@ -598,6 +602,8 @@ def main(argv: list[str] | None = None) -> int:
     ck.add_argument("--json", action="store_true", help="findings and unsearched files, as JSON")
     gc = sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
     gc.add_argument("--on", metavar="M1,M2", help="on these machines")
+    gc.add_argument("--hub", metavar="HOST:PATH", help="on this hub, what nobody has used for --days")
+    gc.add_argument("--days", type=float, metavar="N")
     ru = sub.add_parser("runs", parents=[common(argparse.SUPPRESS)], help="what was started with --on, and what is in use there")
     ru.add_argument("machines", nargs="?", metavar="M1,M2", help="default: this one")
     ru.add_argument("--stop", metavar="RUN", help="end a run")
@@ -610,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
         a.link = os.path.abspath(a.link)
     try:
         a.file = a.file and os.path.abspath(a.file)
-        for name in ("workers", "on", "machines"):   # loading the project changes the directory
+        for name in ("workers", "on", "hub", "machines"):   # loading the project changes the directory
             if getattr(a, name, None):
                 setattr(a, name, ",".join(os.path.abspath(m) if m.startswith(("./", "../")) else m
                                           for m in getattr(a, name).split(",")))

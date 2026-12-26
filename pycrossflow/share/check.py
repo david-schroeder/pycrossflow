@@ -5,9 +5,11 @@ import mmap
 import os
 import re
 from pathlib import Path, PurePath
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Iterable, Iterator, NamedTuple
 
+from ..flow import Flow
 from ..rules import Artifact, fields
+from ..store import Store
 
 SAME_EVERYWHERE = ("/nix/store/",)   # paths that name their contents: the same on every machine
 PACKED = {b"PK\x03\x04": "zip", b"\x1f\x8b": "gzip", b"\xfd7zXZ": "xz", b"\x28\xb5\x2f\xfd": "zstd", b"BZh": "bzip2",
@@ -110,3 +112,40 @@ class Checker:
         """The path that starts at `start`: up to a character that rarely belongs to one."""
         m = re.match(rb"[^\s\0\"'<>|;,:(){}\[\]]+", data[start:start + 300])
         return os.fsdecode(m.group()) if m else ""
+
+
+def look(flow: Flow, store: Store, id: str, fp: str) -> tuple[list[Found], set[tuple[str, str]]]:
+    """For an entry here: the paths in it of the machine that built it, where there is nothing
+    here; and the other entries that it names."""
+    meta = store.meta(id, fp) or {}
+    a = store.load(flow.kind(meta["kind"]), id, fp) if meta else None
+    if not isinstance(a, Artifact):
+        return [], set()
+    p = meta.get("place") or {"root": store.root, "store": store.dir, "home": None}
+    c = Checker(Path(p["root"]), Path(p["store"]).parent, p["home"])
+    return [f for f in c.artifact(a)[0] if not os.path.exists(f.path)], c.refs - {(id, fp)}
+
+
+def named(flow: Flow, store: Store, entries: Iterable[tuple[str, str]],
+          pure: bool = False) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """Those of `entries` that are here, and the entries that they name, all the way down: each with
+    those it names itself. What is named comes first. `pure`: without those whose inputs changed
+    while they were built, and those that name one."""
+    found: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    seen: set[tuple[str, str]] = set()
+    impure: set[tuple[str, str]] = set()
+
+    def visit(e: tuple[str, str]) -> None:
+        if e in seen or e[1] not in store.complete(e[0]):
+            return
+        seen.add(e)
+        names = look(flow, store, *e)[1]
+        for n in names:
+            visit(n)
+        if pure and (e[1] in store.changed(e[0]) or names & impure):
+            impure.add(e)
+        else:
+            found[e] = names & found.keys()
+    for e in entries:
+        visit(e)
+    return found

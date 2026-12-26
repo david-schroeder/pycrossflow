@@ -404,6 +404,8 @@ class Engine:
             self.source.prepare(self, nodes)
         for f in [self.ensure(n) for n in nodes]:
             f.result()
+        if self.source:
+            self.source.finish()
 
     def wait(self, node: Node) -> Artifact:
         """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""

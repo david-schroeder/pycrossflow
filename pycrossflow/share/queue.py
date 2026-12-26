@@ -61,7 +61,7 @@ def used(found: list[dict[str, Any]]) -> dict[str, int]:
 @contextlib.contextmanager
 def hold(demand: dict[str, int], label: str, caps: dict[str, int], by: str) -> Iterator[None]:
     """Wait until `demand` is free and everything that came earlier has started; take it until done."""
-    ticket = {"demand": {k: min(v, caps[k]) for k, v in demand.items()}, "label": label, "by": by,
+    ticket: dict[str, Any] = {"demand": {k: min(v, caps[k]) for k, v in demand.items()}, "label": label, "by": by,
               "since": time.time(), "runs": False}
     path = DIR / f"ticket-{time.time_ns()}-{os.getpid()}-{id(ticket)}"
 

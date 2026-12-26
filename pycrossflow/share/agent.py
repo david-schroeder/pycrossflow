@@ -1,5 +1,5 @@
-"""What runs on a worker: `python -m pycrossflow.share.agent plan|run|stop|status|gc` in the project's
-folder, started over ssh with a request (JSON) on stdin. Nothing stays but the runs that were asked for."""
+"""What runs on a worker: `python -m pycrossflow.share.agent plan|run|stop|status|names|gc` in the
+project's folder, started over ssh with a request (JSON) on stdin. Nothing stays but the runs that were asked for."""
 from __future__ import annotations
 
 import contextlib
@@ -20,6 +20,7 @@ from ..flow import Flow, load
 from ..rules import Outcome, Pending
 from ..store import Store, write_json
 from . import queue
+from .check import named
 from .place import REPLY
 
 
@@ -142,6 +143,12 @@ def status(flow: Flow, req: dict[str, Any]) -> None:
     _reply({"caps": flow.resources, "builds": queue.tickets(), "runs": runs})
 
 
+def names(flow: Flow, req: dict[str, Any]) -> None:
+    """Which of some entries are here, with the entries that they name (check.named)."""
+    found = named(flow, Store(flow.root), [(i, fp) for i, fp in req["entries"]], pure=True)
+    _reply([[*e, sorted(n)] for e, n in found.items()])
+
+
 def gc(flow: Flow, req: dict[str, Any]) -> None:
     """`xflow gc` here."""
     _reply(Store(flow.root).gc())
@@ -174,7 +181,7 @@ def main() -> int:
         return 0
     try:
         req = json.load(sys.stdin)
-        {"plan": plan, "run": run, "stop": stop, "status": status, "gc": gc}[sys.argv[1]](load(req["file"]), req)
+        {"plan": plan, "run": run, "stop": stop, "status": status, "names": names, "gc": gc}[sys.argv[1]](load(req["file"]), req)
         return 0
     except FlowError as e:
         print(e, file=sys.stderr)

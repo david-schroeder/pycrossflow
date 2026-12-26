@@ -672,6 +672,39 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
 121. **`xflow runs` can stop anybody's run.** Who may log in to the machine could kill it anyway. Ctrl+C
     only stops one's own, since the person may not know that it was joined.
 
+## Several people (2.0)
+
+122. **What several people share is a folder, the hub,** besides everybody's own store. Without one, each
+    command would have to ask every colleague's machine, which may be off, and they'd need access to
+    each other's accounts.
+    - **No server and no pycrossflow there:** `sh`, `tar` and `flock` over SSH, as for workers. There is
+      nothing to install, keep running or upgrade; the folder has a format number instead.
+    - **An option of its own** rather than one more worker: it is written to, and it isn't a checkout.
+123. **A command gives the hub all heavy results that it used,** not only those it built. So there is an
+    answer to "I built it yesterday, how do you get it?": the same command with `--hub`. A command of
+    its own for this would need the same arguments and the same planning.
+124. **Entries on a hub never change.** Two builds of the same fp may differ in detail (seeds, dates).
+    Replacing one would leave others with results that don't fit together. When results have to
+    change, that is what a rule's `version=` is for.
+125. **Claims that run out,** instead of locks: a lock lives as long as its connection, and a laptop's
+    connection breaks many times during a build of six hours. 10 minutes is long enough for a break
+    and short enough to wait out after a crash.
+    - **`--on` claims all or nothing.** Two commands that each held a part of what the other needs would
+      wait forever.
+    - **One command's, not one person's,** so that two terminals wait for each other like two people do.
+      A command that was killed is known by its process number, so nobody waits for themselves.
+    - **With `--detach` for a day,** as nobody is left to renew it and workers contact nobody. If that is
+      too long, `--rebuild KIND` doesn't wait.
+126. **A hub is cleaned by age,** not by what is reachable: it can't know what people's projects still
+    need. Fetching something counts as use, also of the entries that it names; else a report could
+    stay while the netlist it points to goes.
+127. **A copy is unpacked first and put in its place by a second command,** once both ends have said that
+    it was complete. `tar` alone isn't enough: GNU tar takes a stream that was cut off between two
+    files for a whole one (9 of 117 cuts tried).
+128. **Set aside until somebody needs it:** licences counted over all machines (a flow can do it with
+    `hold`), copying sources to workers (`git` and `rsync` do), one sweep on many machines, moving a
+    run to another machine when one dies, and rights within a hub (whoever writes there is trusted).
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).
