@@ -275,7 +275,8 @@ xflow web                         # http://127.0.0.1:8765/, localhost only (--ho
   - a finished `get` brings its results into view by itself.
   The log of a running build can be followed live.
 - **New request** and the **command line** under the graph take the same commands as `xflow`:
-  `get ... [--dry]`, `do ...`, `show`, `ls`, `check`, `gc`. `--workers` and `--on` work here, too.
+  `get ... [--dry]`, `do ...`, `show`, `ls`, `check`, `gc`, `runs`. `--workers`, `--on` and
+  `--hub` work here, too; what the other machines say is shown with the job.
 
 Panes resize and collapse. On a phone they become tabs, and light and dark mode both work.
 Graphs of thousands of artifacts stay smooth: only what's on screen is drawn, and zoomed out

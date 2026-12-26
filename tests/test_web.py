@@ -321,6 +321,26 @@ def test_a_job_on_another_machine(app, tmp_path):
     assert s["requests"][0]["line"] == "get cycles sw.bench=coremark" and by_kind(s, "cycles")[0]["status"] == "fresh"
 
 
+def test_what_other_machines_say_is_shown_while_a_job_runs(app, tmp_path):
+    other, hub = tmp_path / "elsewhere", tmp_path / "hub"
+    shutil.copytree(app.flow.root, other)
+    hub.mkdir()
+    n = app.command(f"get slow --on {other} --hub={hub}")["job"]
+    job = app.jobs[n - 1]
+    end = time.time() + 20
+    while f"{other}: build slow" not in job.output:
+        assert time.time() < end and job.status == "running", job.output + job.error
+        time.sleep(0.02)
+    runs = wait(app, app.command(f"runs {other}")["job"])
+    assert "running" in runs.output and "slow" in runs.output
+    assert "stopped" in wait(app, app.command(f"runs {other} --stop {runs.output.split('since')[1].split()[0]}")["job"]).output
+    job = wait(app, n)
+    assert job.status == "failed" and app.state()["requests"][0]["line"] == "get slow"
+    assert "removed 0" in wait(app, app.command(f"gc --hub {hub} --days 3")["job"]).output
+    with pytest.raises(FlowError, match="in a terminal"):
+        app.command(f"runs {other} --log 1")
+
+
 def test_gc_is_refused_while_a_job_builds(app):
     n = app.command("get slow")["job"]
     while not list(app.flow.root.glob("build/store/*/*/crossflow.log")):

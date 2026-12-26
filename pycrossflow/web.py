@@ -54,6 +54,11 @@ class Job:
         self.action_log: Path | None = None
         self.result: dict[str, Any] | None = None   # structured, for the jobs pane (see _result)
 
+    def tell(self, msg: str) -> None:
+        """Show a message about other machines (share/) while the job runs."""
+        say(msg)   # and in the server's terminal, like what is built here
+        self.output += msg + "\n"
+
     def finish(self, status: str, output: str = "", error: str = "", result: dict[str, Any] | None = None) -> None:
         """Mark the job done (or failed) with its text output and structured result."""
         self.result = result
@@ -100,9 +105,9 @@ def _request(line: str) -> str:
     out: list[str] = []
     words = iter(shlex.split(line))
     for w in words:
-        if w in ("--workers", "--on"):
+        if w in ("--workers", "--on", "--hub"):
             next(words, None)
-        elif w not in ("--dry", "--detach") and not w.startswith(("--workers=", "--on=")):
+        elif w not in ("--dry", "--detach") and not w.startswith(("--workers=", "--on=", "--hub=")):
             out.append(w)
     return shlex.join(out)
 
@@ -163,9 +168,12 @@ class App:
             job = self._new_job(line)
             threading.Thread(target=self._run_show, args=(job, a), daemon=True).start()
             return {"job": job.n}
-        if a.cmd in ("ls", "check", "gc"):
+        if a.cmd == "runs" and a.log:
+            raise FlowError("--log goes on until the run ends; give this command in a terminal")
+        if a.cmd in ("ls", "check", "gc", "runs"):
             job = self._new_job(line)
-            if a.cmd == "check":   # reads every result, which can take a while
+            # reads every result, or asks other machines, which can take a while
+            if a.cmd in ("check", "runs") or a.cmd == "gc" and (a.on or a.hub):
                 threading.Thread(target=self._run_text, args=(job, a), daemon=True).start()
             else:
                 self._run_text(job, a)
@@ -194,17 +202,20 @@ class App:
         out = io.StringIO()
         try:
             with self.output_lock, contextlib.redirect_stdout(out):
-                {"ls": cli.cmd_ls, "check": cli.cmd_check, "gc": cli.cmd_gc}[a.cmd](self.flow, a)
+                {"ls": cli.cmd_ls, "check": cli.cmd_check, "gc": cli.cmd_gc, "runs": cli.cmd_runs}[a.cmd](self.flow, a)
             job.finish("done", out.getvalue())
         except Exception as e:
             job.finish("failed", out.getvalue(), f"{type(e).__name__}: {e}")
 
-    def _engine(self, a: Any) -> Engine:
-        return Engine(self.flow, **cli._policy(a), jobs=a.jobs, source=cli._source(self.flow, a))
+    def _engine(self, a: Any, job: Job) -> Engine:
+        source = cli._source(self.flow, a)
+        if source:
+            source.tell = job.tell
+        return Engine(self.flow, **cli._policy(a), jobs=a.jobs, source=source)
 
     def _run_get(self, job: Job, a: Any, kind: Any, points: list, swept: list[str]) -> None:
         try:
-            job.engine = eng = self._engine(a)
+            job.engine = eng = self._engine(a, job)
             rows = eng.run(kind, points)
             table = _table([[*swept, "status", "path"]] + [
                 [cli._fmt(p.recipe()[k]) for k in swept] + [
@@ -231,7 +242,7 @@ class App:
 
     def _run_do(self, job: Job, a: Any, action: Any, points: list, swept: list[str]) -> None:
         try:
-            job.engine = eng = self._engine(a)
+            job.engine = eng = self._engine(a, job)
             run = eng.action(action, points[0])
             work = eng.store.work(action.name)
             job.action_log = work / "action.log"
