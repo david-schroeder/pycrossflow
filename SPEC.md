@@ -233,7 +233,7 @@ def program(c):
 `id = H(rule.name, kind, version, reads, globs, sorted dep ids)`, where `reads` is `{key: resolved value}` for every tracked field or property read. Two points that agree on everything a rule cares about, directly or through its deps, get the same id and are built once.
 
 ### 5.2 fp (what it was built from)
-`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting, docstrings and decorators don't count. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`. Likewise an invocation reads each glob of `c.files()` once: the rules of a sweep share their source trees.
+`fp = H(id, rule code hash, {file: content hash}, {dep id: fp of the dep entry actually used})`. It can be computed before building (input-addressed). The code hash covers the rule function's source, including a nested run, and the source of everything listed in `uses=` (functions, classes, whole modules). Comments, formatting, docstrings and decorators don't count, and the hash is the same on every Python version. Other helpers aren't covered; list them in `uses=`, or bump `version`. File hashes may be cached per invocation, or across invocations keyed by `(path, size, mtime_ns)`. Likewise an invocation reads each glob of `c.files()` once: the rules of a sweep share their source trees.
 
 ### 5.3 Status and policy
 | status | condition |
@@ -252,6 +252,14 @@ Policy is set with `--stale=auto|reuse|rebuild`, default `auto`:
 Outdated entries are reused, whatever the stale policy; one warning per invocation lists them. Reusing one keeps its fp, so dependents stay fresh.
 
 `--rebuild` (no value) rebuilds everything that isn't fresh: outdated, and stale ones, sticky included. `--rebuild KIND,...` rebuilds those kinds even when fresh. `--force KIND,...` is a hidden alias of the latter. Decisions are made bottom-up: a dependent's fp uses the fp of the dep entry actually chosen. So reusing a stale netlist gives a consistent downstream fp.
+
+**Only what is needed is built.** Everything is decided before anything is built; a dep that isn't up to date counts as built from what is there now, so its fp is known. Building then goes top-down. Needed are:
+- the requested artifacts, an action's deps, and the deps of `c.value()`;
+- all direct deps of what is built;
+- the deps whose missing entries a needed artifact points into, through a `Path` field or a path within a string (a dep's file passed on). Paths written inside files aren't seen;
+- what `--rebuild` asks for: the named kinds, or whatever is outdated or stale, anywhere below a request.
+
+A dep that isn't up to date but isn't needed is *skipped*: `--dry` shows `missing -> skip`, the summary counts it. So a fresh or reused artifact runs nothing, even where its inputs are gone or can't be built. Once the deps a node waited for are built, it is decided again: they may have turned out infeasible, or their inputs may have changed meanwhile (§5.5).
 
 Changing a kind's fields doesn't change ids. A stored result is loaded with the fields it has, if their types still match; other fields take the class default if there is one and are *absent* otherwise. Fields the class no longer declares are ignored. Reading an absent field raises `MissingField` (a `FlowError` and an `AttributeError`). When it fails a build, the message lists the outdated deps lacking fields and the commands to rebuild them.
 
@@ -330,7 +338,7 @@ Output is meant for reading:
 - `key:=JSON`: one literal JSON value, never split.
 
 Several sweeps form a cartesian product. Every point is validated (§3.3) before planning starts. Output is one row per requested point, showing only the swept keys, the status and the path.
-- `--dry` shows the node graph with statuses and planned actions without building.
+- `--dry` shows the node graph with statuses and planned actions (`use`, `reuse`, `build`, `skip`; §5.3) without building.
 - `--link DIR` symlinks each result's out dir to `DIR/<k=v,k=v>` (swept keys only; `/` in values replaced by `_`).
 - `ls --json` prints `flow.describe()`.
 

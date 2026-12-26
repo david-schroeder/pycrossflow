@@ -211,4 +211,4 @@ class Store:
                 shutil.rmtree(d)
         shutil.rmtree(self.base / "failed", ignore_errors=True)
         shutil.rmtree(self.base / "work", ignore_errors=True)
-        return len(keep), removed
+        return sum((self.dir / i / fp).is_dir() for i, fp in keep), removed   # a dep nothing needed may be absent

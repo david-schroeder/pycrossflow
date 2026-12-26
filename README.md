@@ -199,6 +199,10 @@ An artifact has two hashes:
 - **fp** is what it was *built from*: the id, the rule's code, the contents of its files and
   the fps of its deps.
 
+Only what is needed gets built. If `cycles` is up to date, asking for it runs nothing, even when
+the `elf` it was made from was deleted or has become stale; `--dry` then shows `elf` as
+`missing -> skip`. It is built once something that has to run reads it, or when you ask for it.
+
 When a source file or a dep changes, the id stays the same and the entry becomes **stale**.
 Stale entries are rebuilt by default. For long steps, mark the rule `sticky=True`: its stale
 entries are then reused with a warning until you pass `--rebuild` or `--stale=rebuild`.
@@ -362,6 +366,18 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.0
+
+1.1 builds less, and gives the same hashes on every Python version. Nothing needs doing, but
+expect:
+
+- **Deps nothing needs are skipped.** Before, a missing or stale dep was built even when
+  everything made from it was up to date. The summary counts them (`1 skipped`). To build one
+  anyway, ask for it (`xflow get elf ...`) or name it: `--rebuild elf`.
+- **On Python 3.11 and 3.12, existing builds show as outdated,** because the hash of a rule's
+  code now equals the one Python 3.13 gave. They are reused with a warning until you renew
+  them with `--rebuild`. On 3.13, nothing changes.
 
 ## Upgrading from 0.7
 

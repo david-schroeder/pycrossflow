@@ -181,9 +181,26 @@ class MissingField(FlowError, AttributeError):
             + f"xflow get {kind} {assignments(point)}".rstrip() + f" --rebuild {kind}")
 
 
+def _dump(n: Any) -> str:
+    """A syntax tree as text: what `ast.dump` gives on Python 3.13, on any version. (Before 3.13
+    it writes empty lists out, `type_params=[]` among them, and 3.12 ends the format of
+    `f"{x:>{n}}"` with an empty string, so each version hashed differently.)"""
+    if isinstance(n, ast.AST):
+        const = isinstance(n, (ast.Constant, ast.MatchSingleton))   # whose value None is a value
+        if isinstance(n, ast.JoinedStr):
+            n = ast.JoinedStr([v for v in n.values if not isinstance(v, ast.Constant) or v.value != ""])
+        return f"{type(n).__name__}(" + ", ".join(
+            f"{k}={_dump(v)}" for k in n._fields for v in [getattr(n, k, None)]
+            if v != [] and (v is not None or const and k == "value")) + ")"
+    if isinstance(n, list):
+        return "[" + ", ".join(map(_dump, n)) + "]"
+    return repr(n)
+
+
 def code_hash(obj: Any) -> str:
     """Hash of a function's, class's or module's source (comments, formatting, docstrings and
-    the decorators of a function or class excluded)."""
+    the decorators of a function or class excluded), the same on every Python version. Without
+    source it is the bytecode's, which isn't."""
     try:
         tree: Any = ast.parse(textwrap.dedent(inspect.getsource(obj)))
         if not inspect.ismodule(obj):
@@ -194,7 +211,7 @@ def code_hash(obj: Any) -> str:
                     isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant) and \
                     isinstance(n.body[0].value.value, str):
                 n.body = n.body[1:] or [ast.Pass()]
-        return H(ast.dump(tree))
+        return H(_dump(tree))
     except (OSError, TypeError, SyntaxError, IndexError):
         if not hasattr(obj, "__code__"):
             raise FlowError(f"cannot read the source of {obj!r} (uses=)") from None

@@ -6,6 +6,7 @@ import contextvars
 import glob
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from typing import Any, Callable, Iterable, Literal, overload
 
 from .config import FlowError, H, Point, assignments, canon, say, suggest, warn
 from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, MissingField, NotApplicable, Outcome,
-                    Pending, missing_fields, path_order)
+                    Pending, fields, missing_fields, path_order)
 from .store import Store
 
 _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
@@ -141,10 +142,12 @@ class Node:
         # to that build, rather than its fp
         self.inputs_changed: list[str] = []
         self.changed_key: str | None = None
-        self.status: str | None = None   # fresh | stale | missing (decided before building)
-        self.action: str | None = None   # use | reuse | build
-        self.result: Artifact | Outcome | None = None
-        self.fut: Future | None = None
+        self.status: str | None = None   # fresh | outdated | stale | missing (decided before building)
+        self.action: str | None = None   # use | reuse | build | skip (not up to date, but not needed)
+        self.renews = False   # --rebuild asked for this node, or for one below it
+        self.result: Artifact | Outcome | None = None   # None while undecided, unbuilt or skipped
+        self.decided = False
+        self.fut: Future | None = None   # set once something needs the node
 
     @property
     def key(self) -> str | None:
@@ -157,12 +160,13 @@ class Node:
         return f"{self.kind._xf_kind} {self.id[:12]}"
 
     def final(self) -> str:
-        """Status after execution: fresh, built, reused (stale), outdated (reused), or the outcome's."""
+        """Status after execution: fresh, built, reused (stale), outdated (reused), skipped (not
+        up to date, but nothing needed it), or the outcome's."""
         if isinstance(self.result, Outcome):
             return self.result.status
         if self.action == "reuse" and self.status == "outdated":
             return "outdated"
-        return {"use": "fresh", "reuse": "reused", "build": "built"}.get(self.action or "", "?")
+        return {"use": "fresh", "reuse": "reused", "build": "built", "skip": "skipped"}.get(self.action or "", "?")
 
 
 class LocalExecutor:
@@ -217,7 +221,8 @@ class _Entry:
 
 
 class Engine:
-    """One invocation: plans requests, decides freshness bottom-up and builds what is needed."""
+    """One invocation: plans requests, decides freshness bottom-up without building, then builds
+    top-down what the requests need."""
 
     def __init__(self, flow: Any, *, stale: str = "auto", force: Iterable[Any] = (), renew: bool = False,
                  jobs: int | None = None, dry: bool = False):
@@ -226,9 +231,10 @@ class Engine:
         self.flow, self.schema, self.root = flow, flow.schema(), Path(flow.root).resolve()
         self.stale, self.dry = stale, dry
         self.renew = renew   # rebuild whatever isn't fresh: stale (sticky too) and outdated
-        self.told: set[str] = set()   # outdated reuses already warned about
+        self.told: set[str] = set()   # reuses (stale, outdated) already warned about
         self.force = {flow.kind(k)._xf_kind for k in force}
         self.store = Store(self.root)
+        self.entry_path = re.compile(re.escape(repr(str(self.store.dir))[1:-1]) + r"/([0-9a-f]{20})/([0-9a-f]{20})")
         self.executor = LocalExecutor({**flow.resources, **({"cpu": jobs} if jobs else {})})
         self.memo: dict[tuple[type, Point], _Entry] = {}
         self.nodes: dict[str, Node] = {}
@@ -239,6 +245,7 @@ class Engine:
         self.filesets: dict[tuple[str, ...], tuple[dict[str, str], str]] = {}
         self.glob_lock = threading.RLock()
         self.lock = threading.RLock()
+        self.deciding = threading.RLock()   # held to decide a node; taken before `lock`, never after
         self.local = threading.local()
 
     # ---- planning ------------------------------------------------------------------
@@ -361,45 +368,113 @@ class Engine:
             return self.globs[patterns]
 
     def ensure(self, node: Node) -> Future:
-        """Future of `node`'s result; decides (and builds) once all deps are done."""
+        """Future of `node`'s result, for whoever needs it: a request, a build that reads it, or
+        `c.value()`. What is up to date is there at once; anything else is built, its deps first."""
+        self.decide(node)
         with self.lock:
             if node.fut is not None:
                 return node.fut
             node.fut = Future()
-        futs = [self.ensure(d) for d in node.deps]
-        left = [len(futs)]
-
-        def dep_done(_: Any) -> None:
-            with self.lock:
-                left[0] -= 1
-                go = left[0] == 0
-            if go:
-                self._start(node)
-        for f in futs:
-            f.add_done_callback(dep_done)
-        if not futs:
-            self._start(node)
+            if node.action == "skip":
+                node.action = "build"
+        self._advance(node)
         return node.fut
+
+    def decide(self, node: Node, again: bool = False) -> None:
+        """Settle `node`'s fp, status and action, its deps' first, without building anything: a dep
+        that isn't up to date counts as built from what is there now, so its fp is known. Done
+        once per node, and `again` when deps it waited for are done."""
+        with self.deciding:
+            if node.decided and not again:
+                return
+            for d in node.deps:
+                self.decide(d)
+            try:
+                node.result = self._decide(node)
+            except Exception as e:
+                node.result = Outcome("failed", f"{type(e).__name__}: {e}")
+            node.renews = any(d.renews for d in node.deps) or node.result is None and (
+                node.kind._xf_kind in self.force or self.renew and node.status != "missing")
+            node.decided = True
+
+    def _advance(self, node: Node, waited: frozenset[str] = frozenset()) -> None:
+        """Take `node`, which something needs, further: wait for what it needs in turn (`waited`:
+        what it has waited for already), then build it unless its result is there."""
+        try:
+            needs = [d for d in self._needs(node) if d.id not in waited]
+        except Exception as e:
+            return self._finish(node, Outcome("failed", f"{type(e).__name__}: {e}"))
+        if needs:
+            left = [len(needs)]
+
+            def dep_done(_: Any) -> None:
+                with self.lock:
+                    left[0] -= 1
+                    if left[0]:
+                        return
+                if not self.dry:   # they may have come out differently: infeasible, or with changed inputs
+                    self.decide(node, again=True)
+                node.result = self._blocked_by(needs) or node.result
+                self._advance(node, waited | {d.id for d in needs})
+            for f in [self.ensure(d) for d in needs]:
+                f.add_done_callback(dep_done)
+        elif node.result is not None:
+            self._finish(node, node.result)
+        elif self.dry:
+            self._finish(node, Outcome("pending", "would be built"))
+        else:
+            self.executor.submit(lambda: self._build(node), node.rule.resources).add_done_callback(
+                lambda f: self._finish(node, f.result() if f.exception() is None else
+                                       Outcome("failed", f"{type(f.exception()).__name__}: {f.exception()}")))
 
     def _finish(self, node: Node, res: Artifact | Outcome) -> None:
         node.result = res
         node.fut.set_result(res)  # type: ignore[union-attr]
 
-    def _start(self, node: Node) -> None:
-        try:
-            res = self._decide(node)
-        except Exception as e:
-            res = Outcome("failed", f"{type(e).__name__}: {e}")
-        if res is not None:
-            self._finish(node, res)
+    def _needs(self, node: Node) -> list[Node]:
+        """The deps to have before `node` is done. To build it: all of its own. If its result is
+        there: those --rebuild asked for, and those whose missing entries the artifact points into
+        (a `Path` passed on from a dep, or a path within a string)."""
+        if node.result is None:
+            return node.deps
+        needs = {d.id: d for d in node.deps if d.renews}
+        if isinstance(node.result, Artifact):
+            refs = set(self.entry_path.findall(repr(fields(node.result)))) - {(node.id, node.chosen_fp)}
+            needs |= {d.id: d for d in (self._below(node) if refs else [])
+                      if (d.id, d.fp) in refs and d.fp not in self.store.complete(d.id)}
+        return list(needs.values())
 
-    def _decide(self, node: Node) -> Artifact | Outcome | None:
-        bad = [d for d in node.deps if isinstance(d.result, Outcome) and d.result.status != "pending"]
+    @staticmethod
+    def _below(node: Node) -> list[Node]:
+        """`node`'s deps, all the way down, each once."""
+        found, todo = {}, list(node.deps)
+        while todo:
+            n = todo.pop()
+            if n.id not in found:
+                found[n.id] = n
+                todo += n.deps
+        return list(found.values())
+
+    @staticmethod
+    def _blocked_by(deps: list[Node]) -> Outcome | None:
+        """What `deps` without an artifact make of a node that needs them: blocked or infeasible."""
+        bad = [d for d in deps if isinstance(d.result, Outcome) and d.result.status != "pending"]
         for d in sorted(bad, key=lambda d: d.result.status == "infeasible"):  # type: ignore[union-attr]
             r: Outcome = d.result  # type: ignore[assignment]
             if r.status == "infeasible":
                 return Outcome("infeasible", f"{d.kind._xf_kind} infeasible: {r.reason}")
             return Outcome("blocked", f"{d.name} {r.status}: {r.reason}")
+        return None
+
+    def _decide(self, node: Node) -> Artifact | Outcome | None:
+        """`node`'s stored result if it can be used, or an outcome; None if it isn't up to date."""
+        node.inputs_changed, node.changed_key = [], None
+        # An infeasible dep settles it, and one without a key can't be judged. One whose build failed
+        # doesn't matter here: it blocks what needs it (_advance), not what is there already.
+        bad = self._blocked_by([d for d in node.deps if d.key is None or
+                                isinstance(d.result, Outcome) and d.result.status == "infeasible"])
+        if bad:
+            return bad
         key = tuple(node.globs)   # a node's files are its globs' (cached) matches
         if key not in self.filesets:
             hashes = {os.path.relpath(p, self.root): file_hash(p) for p in node.paths}
@@ -428,18 +503,14 @@ class Engine:
             if r is not None:
                 m = self.store.meta(node.id, fp) or {}
                 node.inputs_changed, node.changed_key = m.get("inputs_changed", []), m.get("changed_key")
-                if node.status == "stale":
+                if node.status == "stale" and node.id not in self.told:
+                    self.told.add(node.id)
                     why = ", built while its inputs changed" if node.changed_key else ""
                     warn(f"reusing stale {node.name}{' (sticky' + why + ')' if node.rule.sticky else ''}; "
                          f"rebuild with --rebuild {node.kind._xf_kind} (or --rebuild for everything)")
                 node.action, node.chosen_fp = "reuse", fp
                 return r
-        node.action, node.chosen_fp = "build", node.fp
-        if self.dry:
-            return Outcome("pending", "would be built")
-        fut = self.executor.submit(lambda: self._build(node), node.rule.resources)
-        fut.add_done_callback(lambda f: self._finish(node, f.result() if f.exception() is None else
-                                                     Outcome("failed", f"{type(f.exception()).__name__}: {f.exception()}")))
+        node.action, node.chosen_fp = "build" if node.fut else "skip", node.fp   # built once needed
         return None
 
     def _rebuild_hint(self, node: Node) -> str:
@@ -456,13 +527,8 @@ class Engine:
         """Files whose contents differ from those `node`'s fp was computed from: its declared
         files and its deps', all the way down, since its fp covers theirs and a dep's artifact
         may point at them (a file list read by the tool)."""
-        seen, filesets, todo = set(), {}, [node]
-        while todo:
-            n = todo.pop()
-            if n.id not in seen:
-                seen.add(n.id)
-                filesets[id(n.file_hashes)] = n.file_hashes   # nodes with the same globs share one
-                todo += n.deps
+        # nodes with the same globs share one set of hashes
+        filesets = {id(n.file_hashes): n.file_hashes for n in [node, *self._below(node)]}
         changed = set()
         for hashes in filesets.values():
             for rel, h in hashes.items():

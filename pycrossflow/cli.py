@@ -136,7 +136,7 @@ def _point(recipe: dict[str, Any]) -> str:
 def _summary(eng: Engine) -> list[Node]:
     """Print the build summary to stderr; return the failed or blocked nodes."""
     counts = {s: sum(n.final() == s for n in eng.graph())
-              for s in ("built", "fresh", "outdated", "reused", "infeasible", "failed", "blocked")}
+              for s in ("built", "fresh", "outdated", "reused", "skipped", "infeasible", "failed", "blocked")}
     err = sys.stderr
     print(term.style("summary:", "label", err) + " " + ", ".join(
         f"{v} {term.style(k, term.TONES[k], err)}" for k, v in counts.items() if v or k == "built"), file=err)

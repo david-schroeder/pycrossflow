@@ -90,10 +90,10 @@ def test_edit_source_stale_rebuilt_but_sticky_reused(proj, tmp_path, capsys):
     b = node_of(flow, ns.Bitstream)
     assert b.status == "stale" and b.action == "reuse"
     flow.get(ns.Bitstream)
-    assert ns.calls["filelist"] == 2 and ns.calls["bitstream"] == 1
+    assert ns.calls["filelist"] == 1 and ns.calls["bitstream"] == 1      # reused, so its file list isn't needed
     assert "reusing stale bitstream" in capsys.readouterr().err
     flow.get(ns.Bitstream, stale="rebuild")
-    assert ns.calls["bitstream"] == 2
+    assert ns.calls["filelist"] == 2 and ns.calls["bitstream"] == 2
     flow.get(ns.Bitstream)
     assert ns.calls["bitstream"] == 2 and ns.calls["filelist"] == 2
 
