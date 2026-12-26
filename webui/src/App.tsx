@@ -214,7 +214,7 @@ export function App() {
   const running = state?.jobs.filter((j) => j.status === 'running').length ?? 0
   const suggestions = describe ? [
     ...Object.keys(describe.kinds).flatMap((k) => [`get ${k}`, `get ${k} --dry`, `show ${k}`]),
-    ...describe.actions.flatMap((a) => [`do ${a.name}`, `do ${a.name} --dry`]), 'ls', 'gc',
+    ...describe.actions.flatMap((a) => [`do ${a.name}`, `do ${a.name} --dry`]), 'ls', 'check', 'gc',
   ] : []
   const sel = selected ? byId.get(selected) ?? null : null
   const cols = mobile ? undefined : `${panes.leftOpen ? `${panes.left}px` : '36px'} 5px minmax(0,1fr) 5px ${panes.rightOpen ? `${panes.right}px` : '36px'}`
