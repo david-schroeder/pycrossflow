@@ -327,6 +327,8 @@ That's the core. The patterns below are all built from rules and points.
   ```
   $ xflow get bitstream --workers lab1,lab2     # fetch it if one of them has it, else build it here
   $ xflow get bitstream --on lab1               # build what is missing on lab1, and fetch it
+  $ xflow get bitstream --on lab1,lab2,lab3     # on the first of them that is free
+  $ xflow runs lab1,lab2,lab3                   # what they are building, for whom; --stop RUN, --log RUN
   ```
 
   This needs SSH access with a key, and on every machine the same sources in a checkout with
@@ -336,7 +338,12 @@ That's the core. The patterns below are all built from rules and points.
     here, and `--on` refuses to build if lab1's differ, naming the file, parameter or rule.
   - Heavy inputs that are here are sent to lab1. Small things are built where they are needed.
   - The run on lab1 survives a broken connection; the same command joins it again. `--detach`
-    doesn't wait at all. Ctrl+C stops it.
+    doesn't wait at all. Ctrl+C stops it. `--on .` does the same on this machine.
+  - Runs on one machine share its `cpu`s, its `ram` (in GB) and whatever else the flow counts, in
+    the order they came. So let heavy rules say what they need: `resources={"cpu": 8, "ram": 64}`.
+  - How the checkouts are kept the same is up to you: git, or a copy of this one, uncommitted
+    changes included: `rsync -a --delete --exclude={.git,build,.venv} ./ lab1:work/soc/` (this
+    deletes what lab1 has and you don't).
   - `--dry` shows what would come from where.
   - If the tools come from a Nix flake, tell where it is:
     `export XFLOW_SHELL="nix develop ~/eda-flake --command"`.
@@ -368,7 +375,7 @@ xflow show cycles sw.bench=coremark
 
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
-          [--workers M1,M2] [--on M [--detach]]   # results from other machines, and builds there
+          [--workers M1,M2] [--on M1,M2 [--detach]]   # results from other machines, and builds there
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree;
                                  # PART: reads, files, fields, deps, ..., reads.KEY, fields.NAME
@@ -376,7 +383,8 @@ xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--wor
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results, which tie them to this machine
-xflow gc                         # keep what `latest` entries reach; delete the rest, failed/, work/ and runs/; not while something builds
+xflow gc [--on M1,M2]            # keep what `latest` entries reach; delete the rest, failed/, work/ and runs/; not while something builds
+xflow runs [M1,M2] [--stop RUN | --log RUN] [--json]   # what was started with --on, and what is in use there
 ```
 
 Global option: `-f PATH` selects the project file. By default, `crossflow.py` is found by
@@ -416,6 +424,14 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.3
+
+1.4 lets many runs share many machines: `--on` with several names, a queue on each machine, `xflow
+runs`, and `xflow gc --on`. Nothing needs doing. Every machine has to get the new version.
+
+- **`ram` is a resource without being declared,** in GB, by default all the machine has. A project
+  that counts `ram` itself, in its own unit, keeps its own number.
 
 ## Upgrading from 1.2
 

@@ -10,18 +10,19 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..config import VERSION, FlowError, H, canon, say, warn
 from ..engine import Engine, Node
 from ..rules import Artifact, Outcome
 from .check import Checker
 from .place import LOST, REPLY, Lost, Place
+from .queue import used
 
 
 class Source:
     """The machines a command names: `workers`, asked for heavy results before those are built, and
-    `on`, which builds whatever is missing. An engine calls `prepare` with what was requested, then
+    `on`, one of which builds whatever is missing. An engine calls `prepare` with what was requested, then
     `find` for each artifact that it needs and hasn't got."""
 
     poll = 5.0         # seconds between two looks at a build that goes on elsewhere
@@ -30,19 +31,21 @@ class Source:
     def __init__(self, root: Path, workers: str | None, on: str | None = None, *, detach: bool = False,
                  jobs: int | None = None, file: str | None = None):
         self.root = Path(root).resolve()
-        self.workers = [Place(w, self.root) for w in (workers or "").split(",") if w]
-        self.on = Place(on, self.root) if on else None
-        if self.on:   # first, and once
-            self.workers = [self.on, *(w for w in self.workers if (w.name, w.path) != (self.on.name, self.on.path))]
+        named = {(p.name, p.path): p for p in places(self.root, on) + places(self.root, workers)}   # each once
+        self.workers = list(named.values())
+        self.builders = [named[p.name, p.path] for p in places(self.root, on)]
+        self.on = self.builders[0] if len(self.builders) == 1 else None   # the one that builds, once it is chosen
         self.detach, self.jobs, self.file = detach, jobs, file and os.path.relpath(file, self.root)
-        self.by = f"{getpass.getuser()}@{socket.gethostname()}"
+        self.by = me()
+        self.tell: Callable[[str], None] = say   # where messages go
         self.lock = threading.Lock()
         self.there: dict[str, list[str]] = {}   # id -> its outcome, if any, of what `on` was asked for
         self.looked: set[str] = set()   # ids that the machines were asked for
         self.batch: tuple[list[Node], Future] | None = None
+        self.choosing = threading.Lock()
         self.active: dict[str, Place] = {}   # the runs to stop on Ctrl+C
         self.stopped = threading.Event()   # by Ctrl+C
-        if self.on and threading.current_thread() is threading.main_thread():
+        if self.builders and threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGINT, self._interrupted)
 
     # ---- called by the engine --------------------------------------------------------
@@ -54,7 +57,7 @@ class Source:
         need = [n for n in nodes if n.renews or n.result is None]
         if eng.dry:
             self._preview(eng, need)
-        elif self.on and need:
+        elif self.builders and need:
             self._build(eng, need)
 
     def find(self, eng: Engine, node: Node, reuse: bool = False) -> bool | Outcome:
@@ -63,11 +66,14 @@ class Source:
         if eng.dry:
             return False
         try:
-            if reuse or not self.on:
+            if reuse or not self.builders:
                 return self._look(eng, node, wait=not reuse)
             if node.id not in self.there:   # a result that a plan reads
                 self._together(eng, node)
-            if node.fetched or self._fetch(eng, node, self.on):
+            if node.fetched:
+                return True
+            assert self.on
+            if self._fetch(eng, node, self.on):
                 return True
             if self.detach:
                 return Outcome("pending", f"being built on {self.on.name}")
@@ -80,7 +86,7 @@ class Source:
 
     def _look(self, eng: Engine, node: Node, wait: bool = True) -> bool:
         """Fetch `node`, if it is heavy, from the first machine that has it, waiting for one that is
-        building it (`on` isn't waited for: it is asked to build it, and joins in)."""
+        building it (not for those that may build: the one that does joins in)."""
         if not node.rule.heavy or node.kind._xf_kind in eng.force:
             return False
         assert node.fp
@@ -90,10 +96,10 @@ class Source:
             for w, state in self._ask(node):
                 if state == "here" and self._fetch(eng, node, w):
                     return True
-                if state == "building" and w is not self.on:
+                if state == "building" and w not in self.builders:
                     busy.append(w)
                     if w not in waits:
-                        say(f"{node.name}: being built on {w.name}; waiting for it")
+                        self.tell(f"{node.name}: being built on {w.name}; waiting for it")
                     waits[w] = 0.0
                 elif state is None and w in waits:
                     waits[w] = waits[w] or time.time()
@@ -101,7 +107,7 @@ class Source:
                         busy.append(w)
             if not busy or not wait:
                 if waits:
-                    say(f"{node.name}: {next(iter(waits)).name} didn't finish it")
+                    self.tell(f"{node.name}: {next(iter(waits)).name} didn't finish it")
                 return False
             if self.stopped.wait(self.poll):
                 return False
@@ -115,12 +121,16 @@ class Source:
         """Copy `node`'s result from `place`, and the entries that its fields and files name; False
         if it can't."""
         assert node.fp
-        if not place.reach() or not self._copy(eng, place, node.id, node.fp):
+        if not place.reach():
             return False
-        say(f"fetched {node.name} from {place.name}")
+        if place.base == str(eng.store.base) and not place.host:   # `--on .`
+            return node.fp in eng.store.complete(node.id)
+        if not self._copy(eng, place, node.id, node.fp):
+            return False
+        self.tell(f"fetched {node.name} from {place.name}")
         found, names = self._paths(eng, node.id, node.fp)
         if found:
-            warn(f"{node.name} holds paths of the machine that built it, such as {found[0].path} in "
+            self.tell(f"warning: {node.name} holds paths of the machine that built it, such as {found[0].path} in "
                  f"{found[0].where}; if something fails over them, see `xflow check`")
         todo = names
         while todo:
@@ -137,7 +147,7 @@ class Source:
                 return place.fetch(eng.store, id, fp)
             except Lost as e:
                 if not end:
-                    warn(f"{e}; trying again for {self.patience / 60:.0f} minutes")
+                    self.tell(f"warning: {e}; trying again for {self.patience / 60:.0f} minutes")
                     end = time.time() + self.patience
                 if time.time() > end or self.stopped.wait(self.poll):
                     return False
@@ -176,24 +186,60 @@ class Source:
         done.result()
 
     def _build(self, eng: Engine, nodes: list[Node]) -> None:
-        """Have `on` build those of `nodes` that no machine has, once it is certain that it would
+        """Have those of `nodes` that no machine has built on one, once it is certain that it would
         build the same as this one."""
-        on = self.on
-        assert on
         with ThreadPoolExecutor(32) as pool:
             need = [n for n, got in zip(nodes, pool.map(lambda n: self._take(eng, n), nodes)) if not got]
         if not need:
             return
-        if not on.reach():
-            raise FlowError(f"{on.name} can't be reached")
         request = self._request(eng, need)
-        there = self._same_plan(eng, on, need, request)
+        with self.choosing:
+            on, there = self._choose(eng, need, request)
         building: set[str] = set()
         for n in need:
             self._provide(eng, on, n, there, building)
         self.there |= dict.fromkeys([*building, *(n.id for n in need)], ["failed", "not built"])
         if building:
             self._run(on, request)
+
+    def _choose(self, eng: Engine, need: list[Node], request: dict[str, Any]) -> tuple[Place, dict[str, Any]]:
+        """The machine to build on, and what it makes of `need`. Of several, it is the one that
+        knows this run already; else the first (as named) that could start at once; else the one with
+        the least waiting. One command stays on one machine."""
+        able = [self.on] if self.on else self.builders
+        with ThreadPoolExecutor(len(able)) as pool:
+            able = [w for w, ok in zip(able, pool.map(Place.reach, able)) if ok]
+            if len(able) > 1:
+                states = dict(zip(able, pool.map(lambda w: attempt(lambda: w.agent("status", {"file": self.file})), able)))
+        if not able:
+            raise FlowError(f"{' and '.join(w.name for w in self.builders)} can't be reached")
+        if len(able) > 1:
+            jobs = [n.rule.resources for m in need for n in [m, *eng._below(m)] if n.result is None]
+            demand = {k: max(d.get(k, 0) for d in jobs) for k in {k for d in jobs for k in d}}
+
+            def load(w: Place) -> tuple:
+                s = states[w]
+                if isinstance(s, Exception):
+                    return (9,)
+                caps, busy, waiting = s["caps"], used(s["builds"]), sum(not b["runs"] for b in s["builds"])
+                known = any(r["run"] == request["run"] and r["state"] in ("running", "done") for r in s["runs"])
+                fits = all(caps.get(k, 0) >= v for k, v in demand.items())
+                free = not waiting and all(caps.get(k, 0) >= busy.get(k, 0) + v for k, v in demand.items())
+                return not known, not fits, not free, waiting, max((busy.get(k, 0) / caps[k] for k in caps if caps[k]), default=0)
+            able.sort(key=load)
+        for w in able:
+            try:
+                there = self._same_plan(eng, w, need, request)
+            except FlowError as e:
+                if w is able[-1]:
+                    raise
+                self.tell(f"warning: {e}")
+                continue
+            if not self.on and not eng.dry:
+                self.on = w
+                self.tell(f"building on {w.name}")
+            return w, there
+        raise AssertionError
 
     def _take(self, eng: Engine, node: Node) -> bool:
         """Fetch a missing `node` if a machine has it; asks once."""
@@ -258,7 +304,7 @@ class Source:
             e = todo.pop()
             if e not in sent and e[1] in eng.store.complete(e[0]):
                 if not sent:
-                    say(f"sending {node.name} to {on.name}")
+                    self.tell(f"sending {node.name} to {on.name}")
                 on.send(eng.store, *e)
                 sent.add(e)
                 todo |= self._paths(eng, *e)[1]
@@ -268,7 +314,7 @@ class Source:
         connection breaks meanwhile."""
         if self.detach:
             on.agent("run", request)
-            return say(f"{on.name}: started; the same command shows how it is going, and fetches the result")
+            return self.tell(f"{on.name}: started; the same command shows how it is going, and fetches the result")
         offset, lost, result, begun = 0, 0.0, None, False
         self.active[request["run"]] = on
         while result is None:
@@ -283,16 +329,16 @@ class Source:
                     started, begun, lost = True, True, 0.0
                     if reply["by"] != self.by:
                         self.active.pop(request["run"], None)
-                        say(f"{on.name}: joined the run of {reply['by']}")
+                        self.tell(f"{on.name}: joined the run of {reply['by']}")
                 elif started:
                     offset += len(line)
-                    say(f"{on.name}: {line.decode(errors='replace').rstrip()}")
+                    self.tell(f"{on.name}: {line.decode(errors='replace').rstrip()}")
             code = p.wait()
             if result is None:
                 if code != LOST or not on.host:
                     raise FlowError(f"{on.name}: xflow stopped working there (exit code {code})")
                 if not lost:
-                    warn(f"{on.name}: lost the connection" + ("; the run there goes on" if begun else ""))
+                    self.tell(f"warning: {on.name}: lost the connection" + ("; the run there goes on" if begun else ""))
                     lost = time.time()
                 elif time.time() - lost > self.patience:
                     raise Lost(f"{on.name} can't be reached any more; the same command joins the run there")
@@ -310,12 +356,12 @@ class Source:
         for w in self.workers:
             w.stop()
         for run, place in list(self.active.items()):
-            say(f"stopping the run on {place.name} (Ctrl+C again to leave it running)")
+            self.tell(f"stopping the run on {place.name} (Ctrl+C again to leave it running)")
             try:
                 if not place.agent("stop", {"file": self.file, "run": run, "by": self.by})["stopped"]:
-                    warn(f"{place.name}: it doesn't stop")
+                    self.tell(f"warning: {place.name}: it doesn't stop")
             except FlowError as e:
-                warn(f"couldn't stop it: {e}")
+                self.tell(f"warning: couldn't stop it: {e}")
         raise KeyboardInterrupt
 
     def _preview(self, eng: Engine, need: list[Node]) -> None:
@@ -328,7 +374,7 @@ class Source:
             seen.add(n.id)
             has = [w.name for w, s in self._ask(n) if s] if n.rule.heavy and n.kind._xf_kind not in eng.force else []
             if has:
-                say(f"{n.name}: would be fetched from {has[0]}")
+                self.tell(f"{n.name}: would be fetched from {has[0]}")
             else:
                 left.append(n)
                 for d in n.deps:
@@ -337,10 +383,28 @@ class Source:
         for n in need:
             look(n)
         need = [n for n in need if n in left]
-        if self.on and need and self.on.reach():
-            self._same_plan(eng, self.on, need, self._request(eng, need))
-            say(f"{self.on.name}: would build " + ", ".join(n.name for n in need[:5])
+        if self.builders and need:
+            on, _ = self._choose(eng, need, self._request(eng, need))
+            self.tell(f"{on.name}: would build " + ", ".join(n.name for n in need[:5])
                 + (", …" if len(need) > 5 else ""))
+
+
+def me() -> str:
+    """Who asks: `user@machine`."""
+    return f"{getpass.getuser()}@{socket.gethostname()}"
+
+
+def places(root: Path, names: str | None) -> list[Place]:
+    """The machines of an option's value, `M1,M2,...`."""
+    return [Place(w, Path(root).resolve()) for w in (names or "").split(",") if w]
+
+
+def attempt(fn: Callable[[], Any]) -> Any:
+    """What `fn` returns, or the error it raises."""
+    try:
+        return fn()
+    except Exception as e:
+        return e
 
 
 def difference(n: Node, id: str, reply: dict[str, Any]) -> str | None:

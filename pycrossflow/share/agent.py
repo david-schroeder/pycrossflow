@@ -1,5 +1,5 @@
-"""What runs on a worker: `python -m pycrossflow.share.agent plan|run|stop` in the project's folder,
-started over ssh with a request (JSON) on stdin. Nothing stays but the runs that were asked for."""
+"""What runs on a worker: `python -m pycrossflow.share.agent plan|run|stop|status|gc` in the project's
+folder, started over ssh with a request (JSON) on stdin. Nothing stays but the runs that were asked for."""
 from __future__ import annotations
 
 import contextlib
@@ -19,6 +19,7 @@ from ..engine import Engine
 from ..flow import Flow, load
 from ..rules import Outcome, Pending
 from ..store import Store, write_json
+from . import queue
 from .place import REPLY
 
 
@@ -107,6 +108,13 @@ def work(d: Path) -> dict[str, Any]:
     try:
         req = json.loads((d / "request.json").read_text())
         flow = load(req["file"])
+        caps, own = dict(flow.resources), flow.hold
+
+        @contextlib.contextmanager
+        def hold(demand: dict[str, int], label: str) -> Iterator[None]:
+            with queue.hold(demand, label, caps, req["by"]), own(demand, label) if own else contextlib.nullcontext():
+                yield
+        flow.hold = hold
         eng = Engine(flow, pins=req["pins"], force=req["force"], jobs=req["jobs"])
         with eng._using():
             nodes = [eng.plan(kind, flow.schema().point(recipe)) for kind, recipe in req["want"]]
@@ -121,10 +129,31 @@ def work(d: Path) -> dict[str, Any]:
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+def status(flow: Flow, req: dict[str, Any]) -> None:
+    """This machine's capacities, what is building and waiting, and this checkout's runs."""
+    runs = []
+    for f in sorted((Store(flow.root).base / "runs").glob("*/request.json")):
+        with contextlib.suppress(OSError, ValueError):
+            r, res = json.loads(f.read_text()), f.with_name("result.json")
+            bad = json.loads(res.read_text()) if res.exists() else {"error": "stopped"}
+            state = "running" if running(f.parent) else "failed" if bad.get("error") or any(
+                s != "infeasible" for s, _ in bad["outcomes"].values()) else "done"
+            runs.append({"run": r["run"], "by": r["by"], "since": r["since"], "want": r["want"], "state": state})
+    _reply({"caps": flow.resources, "builds": queue.tickets(), "runs": runs})
+
+
+def gc(flow: Flow, req: dict[str, Any]) -> None:
+    """`xflow gc` here."""
+    _reply(Store(flow.root).gc())
+
+
 def stop(flow: Flow, req: dict[str, Any]) -> None:
-    """End a run that `by` started: as Ctrl+C would, then more firmly."""
+    """End a run (that `by` started, if given): as Ctrl+C would, then more firmly."""
     d = Store(flow.root).base / "runs" / req["run"]
-    if not (d / "lock").exists() or json.loads((d / "request.json").read_text())["by"] != req["by"]:
+    if not (d / "request.json").exists():
+        return _reply({"stopped": None})
+    by = json.loads((d / "request.json").read_text())["by"]
+    if req.get("by", by) != by:
         return _reply({"stopped": True})
     for sig, wait in ((signal.SIGINT, 10), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
         if not running(d):
@@ -145,7 +174,7 @@ def main() -> int:
         return 0
     try:
         req = json.load(sys.stdin)
-        {"plan": plan, "run": run, "stop": stop}[sys.argv[1]](load(req["file"]), req)
+        {"plan": plan, "run": run, "stop": stop, "status": status, "gc": gc}[sys.argv[1]](load(req["file"]), req)
         return 0
     except FlowError as e:
         print(e, file=sys.stderr)

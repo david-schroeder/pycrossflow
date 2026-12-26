@@ -651,6 +651,27 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - **The size limit is a test:** 2,300 lines without the command line and `share/`. The spec said
       ~2,050 while the core had grown to 2,250. A number nobody checks isn't a limit.
 
+## Many runs on many machines (1.4)
+
+118. **Runs from elsewhere share a machine's capacities.** Each `xflow` counts for itself, which is fine
+    for one person. But with `--on`, two people who don't see each other would start two
+    implementations where there is memory for one.
+    - **First come, first served, without overtaking.** A small build could use a gap in front of a
+      big one that waits, but then the big one may never start. The gap costs some time once.
+    - **Locked files, no server:** who dies frees what it held. In `/tmp`, as it is the machine
+      that is shared, not a checkout.
+    - **Only for `--on`.** Builds started normally neither wait nor are counted; nothing changes for a
+      project on one machine. `--on .` is the way to take part.
+119. **`ram` is counted like `cpu`,** by default all there is. Memory is what limits big synthesis runs,
+    and the flow code can't know how much each machine has.
+120. **`--on` with several machines takes the first that is free,** in the order given, so the order is a
+    preference and the choice can be foreseen. A command stays on one machine: its artifacts depend
+    on each other, and splitting it would mean copying them back and forth. Two commands are two
+    choices.
+    - It looks at what is in use now, not at how long that will take. Nobody knows that.
+121. **`xflow runs` can stop anybody's run.** Who may log in to the machine could kill it anyway. Ctrl+C
+    only stops one's own, since the person may not know that it was joined.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).
@@ -660,8 +681,8 @@ These seem useful but were left out to stay minimal (§1.7).
 - **A way to stream command output to the terminal,** such as `xflow get -v`. Since v0.3,
   failures show the log tail, and `tail -f` on `crossflow.log` follows a running job.
 - **Fail-fast mode** (`--no-keep-going`).
-- **Fair scheduling,** so that small jobs filling the queue can't starve a big one (today's
-  backfill can).
+- **Fair scheduling within a command,** so that small jobs filling the queue can't starve a big
+  one (today's backfill can; the queue for `--on` doesn't).
 - **Re-evaluating `Axis` callables per API call** in long-lived Python sessions.
 - **A deeper `--dry` for dynamic deps,** for example assuming every pending `c.value()` dep
   fails its check, to show the whole seed loop.

@@ -299,7 +299,7 @@ build/                       # or $CROSSFLOW_STORE (shareable between checkouts/
 
 ## 7. Execution
 - **Planning.** `need` plans deps recursively in the calling thread. Plans are memoized per invocation by (kind, point). A request for a (kind, point) already being planned waits for it, and a dependency cycle is an error. Top-level requests are planned in a thread pool. `c.value()` blocks its planning thread on the dep's future while execution continues. Nodes are registered by id; registering an existing id returns the existing node, so equivalent requests are deduplicated.
-- **Executor.** A thread pool. A job starts when its resource demands fit within the capacities given to `Flow(resources=...)`; `-j N` sets `cpu`. A demand larger than the capacity is clamped, so the job runs alone, and a warning is printed.
+- **Executor.** A thread pool. A job starts when its resource demands fit within the capacities given to `Flow(resources=...)`; `-j N` sets `cpu`. Two are there without being declared: `cpu`, by default the machine's number of processors, and `ram`, its memory in GB. The flow code is the same on every machine, so another one that differs between them (licences) has to come from the environment: `{"vivado": int(os.environ.get("VIVADO_SEATS", 1))}`. A demand larger than the capacity is clamped, so the job runs alone, and a warning is printed.
 - **Hold.** The capacities are per process. To share resources between processes (several `xflow` commands, checkouts or projects on one machine), give `Flow(resources=..., hold=fn)`. `fn(demand, label)` returns a context manager. pycrossflow enters it around each build the executor started and around each action's `run`, whenever the demand isn't empty.
   - `demand` is a copy of the rule's or action's declared `resources`, not clamped to the local capacity. `label` names the job as the `build` line does (`kind id12 Point(...)`, or `action Point(...)` for an action).
   - A build enters it under its store lock, once it knows it must build: after the check for an entry another process just finished, and before its out dir is prepared and `build` is printed. The time spent waiting isn't part of the build's time. Fresh and reused results, and dry runs, never enter it.
@@ -321,14 +321,15 @@ The project is a file `crossflow.py` or a package `crossflow/` (`crossflow/__ini
 ### 8.2 CLI
 ```
 xflow get KIND [ASSIGN ...] [--dry] [--stale auto|reuse|rebuild] [--rebuild [K1,K2]] [-j N] [--link DIR] [--json]
-          [--workers M1,M2] [--on M [--detach]]   # results from other machines, and builds there (§8.5)
+          [--workers M1,M2] [--on M1,M2 [--detach]]   # results from other machines, and builds there (§8.5)
 xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
                                  # id, fp, status, reads, input files, fields, dep tree
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N] [--workers ...] [--on ...]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
 xflow check [KIND ...] [--json]  # absolute paths left in stored results; exit code 1 if there are any
-xflow gc                         # mark-and-sweep (§6)
+xflow gc [--on M1,M2]            # mark-and-sweep (§6), here or on those machines
+xflow runs [M1,M2] [--stop RUN | --log RUN] [--json]   # what was started with --on (§8.5)
 ```
 Output is meant for reading:
 - Listings are tables whose columns line up. On a terminal too narrow for them, the last column (free text) is cut first, then the widest others, marked `…`. Output that isn't to a terminal is never cut.
@@ -385,7 +386,7 @@ A command can use other machines' stores and build on another machine. It says s
 
 **Assumptions.** Every machine has a checkout of the project with the same sources and flow code, the same pycrossflow version and the tools, and could run every rule. Paths may differ. The machine where the command runs has SSH access (keys, no password) to the others and does all copying; they never contact each other or it. They need `sh`, `tar` and `flock` (util-linux).
 
-**Naming one.** `HOST:PATH` is a checkout on `HOST`, whatever `ssh HOST` reaches. `HOST` alone means the same place below the home directory as here. A `PATH` with a slash is another checkout on this machine. The store there is its `build/`, or `$CROSSFLOW_STORE` as a login sets it.
+**Naming one.** `HOST:PATH` is a checkout on `HOST`, whatever `ssh HOST` reaches. `HOST` alone means the same place below the home directory as here. A `PATH` with a slash is another checkout on this machine, and `.` is this one. The store there is its `build/`, or `$CROSSFLOW_STORE` as a login sets it.
 
 **`--workers M1,M2`** fetches results of `heavy` rules rather than build them. Before such an artifact is built here, and before any of its inputs is, each machine is asked for exactly this (id, fp).
 - Only a finished entry with this fp counts. Outdated and stale ones are never taken from elsewhere. An exact result there is preferred to reusing an outdated or stale one here.
@@ -395,13 +396,19 @@ A command can use other machines' stores and build on another machine. It says s
 - A machine that can't be reached is left out, with a warning.
 - Everything else is built here. Kinds named by `--rebuild` are, too.
 
-**`--on M`** has everything that is missing built on `M`, then fetches what was requested (and what that points to). Nothing is built here. `M` is also asked for results, first of all.
+**`--on M`** has everything that is missing built on the machine `M`, then fetches what was requested (and what that points to). Nothing is built here. `M` is also asked for results, first of all.
 - **Same sources.** `M` first plans the same points without building. If an fp differs from the one here, the command ends with exit code 2 and names the first difference: a file, a parameter, a rule's code. Undeclared inputs aren't noticed, as on one machine (§5.2).
 - **Inputs.** `heavy` results that are here, or on one of the `--workers`, are sent to `M`. Small ones are built there. Outdated and stale builds that this machine reuses are sent and reused there, so that both compute the same fps; `M` never reuses such builds of its own.
-- **The run** there is a process of its own, with the capacities, `hold` and store of `M`. Its output is shown here, each line with the machine's name. If the connection breaks, the run goes on and the command joins it again (for up to 10 minutes). Giving the same command again joins a run that goes on, too. Ctrl+C stops it, unless somebody else started it.
+- **The run** there is a process of its own, with the capacities, `hold` and store of `M`, that outlives the command. Its output is shown here, each line with the machine's name. If the connection breaks, the run goes on and the command joins it again (for up to 10 minutes). Giving the same command again joins a run that goes on, too. Ctrl+C stops it, unless somebody else started it.
 - `--detach` starts the run and doesn't wait. The same command without it shows how it is going and fetches the result.
 - `--dry` tells what would be fetched and built where, and whether `M` plans the same.
 - An action's deps are built on `M`; the action itself runs here.
+- **`--on M1,M2,...`** takes one of them for the whole command: the one that knows this run already; else the first, in the order given, whose capacities are free for the biggest build and where nothing waits; else the one with the least waiting. A machine that can't be reached or has other sources is passed over, with a warning.
+- **`--on .`** makes it a run of its own on this machine. Nothing is copied.
+
+**Sharing a machine.** Runs started with `--on` share the capacities of the machine they are on, whoever started them and from whichever checkout or project: each build waits until the `resources` its rule declares are free, in the order the builds came. A big one isn't overtaken, so it can't starve. This is on top of the flow's own `hold`. What is built without `--on` isn't counted. The queue is a folder of locked files, `/tmp/xflow-queue` (or `$XFLOW_QUEUE`, as set there): the kernel drops the locks of a process that dies.
+
+**`xflow runs M1,M2`** (without a name: this machine) shows for each machine what is in use, the runs of this project (running, done or failed; who started them, when, and what they build) and the builds that are running or waiting, those of other projects included. `--log RUN` prints what a run says until it ends, `--stop RUN` ends it, also somebody else's. `RUN` can be shortened. `xflow gc --on M1,M2` cleans up the stores there, runs that ended included.
 
 **`$XFLOW_SHELL`** is put before the command that runs on `M`, for tools that come with an environment: `XFLOW_SHELL="nix develop ~/eda-flake --command"`. The command is started by the login shell, in the checkout, with the Python of the same virtual environment as here (its path relative to the project), or `python3` outside of one.
 

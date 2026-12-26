@@ -38,20 +38,20 @@ def _one_connection() -> list[str]:
 
 
 class Place:
-    """`HOST:PATH`, `HOST` for a project at the same place below the home directory as here, or the
-    `PATH` of one on this machine (absolute or with a `./`)."""
+    """`HOST:PATH`, `HOST` for a project at the same place below the home directory as here, the
+    `PATH` (with a slash) of one on this machine, or `.` for this one."""
 
     def __init__(self, spec: str, root: Path):
         host, _, path = spec.partition(":")
         self.host: str | None = host
-        if "/" in host:
-            self.host, path = None, os.path.abspath(os.path.expanduser(spec))
+        if host == "." or "/" in host:
+            self.host, path = None, os.path.normpath(root / os.path.expanduser(spec))
         elif not path:
             path = os.path.relpath(root, Path.home().resolve())
             if path.startswith(".."):
                 raise FlowError(f"{host}: this project isn't below your home directory, so say where it is there: "
                                 f"{host}:/path/to/project")
-        self.name, self.path, self.root = self.host or path, path.removeprefix("~/"), root
+        self.name, self.path, self.root = self.host or ("here" if path == str(root) else path), path.removeprefix("~/"), root
         self.base = ""      # the absolute path of its store's folder, once reached
         self.lost = False   # it couldn't be reached: not tried again
         self.lock = threading.Lock()

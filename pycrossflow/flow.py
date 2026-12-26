@@ -31,8 +31,14 @@ class Plan(list):
     rows: list[tuple[Point, Node | None, Any]] = []
 
 
+def _ram() -> int:
+    """This machine's memory in GB."""
+    return max(1, round(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2**30))
+
+
 class Flow:
-    """The project: config classes, artifact kinds, rules and resource capacities.
+    """The project: config classes, artifact kinds, rules and resource capacities (by default all
+    of this machine's `cpu`s, and its `ram` in GB).
 
     `hold(demand, label)`, if given, is a context manager entered around each build's run and
     each action's run whose demand isn't empty, e.g. to share resources between processes (§7).
@@ -41,7 +47,7 @@ class Flow:
     def __init__(self, resources: dict[str, int] | None = None, *, hold: Hold | None = None):
         if hold is not None and not callable(hold):
             raise FlowError(f"hold= must be a callable returning a context manager, got {hold!r}")
-        self.resources = {"cpu": os.cpu_count() or 1, **(resources or {})}
+        self.resources = {"cpu": os.cpu_count() or 1, "ram": _ram(), **(resources or {})}
         self.hold = hold
         g = sys._getframe(1).f_globals
         caller, package = g.get("__file__"), g.get("__package__") or ""

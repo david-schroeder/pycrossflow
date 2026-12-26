@@ -531,10 +531,19 @@ def cmd_check(flow: Flow, a: argparse.Namespace) -> int:
 
 
 def cmd_gc(flow: Flow, a: argparse.Namespace) -> int:
-    """`xflow gc`: mark-and-sweep the store from all `latest` entries."""
+    """`xflow gc`: mark-and-sweep the store from all `latest` entries (with --on: on those machines)."""
+    if getattr(a, "on", None):
+        from .share.manage import gc
+        return gc(flow, a)
     kept, removed = Store(flow.root).gc()
     print(f"gc: kept {kept} entries, removed {removed}")
     return 0
+
+
+def cmd_runs(flow: Flow, a: argparse.Namespace) -> int:
+    """`xflow runs`: what machines are building for others, started with --on."""
+    from .share.manage import runs
+    return runs(flow, a)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -562,7 +571,9 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--workers", metavar="M1,M2",
                        help="fetch heavy results from these machines rather than build them "
                             "(HOST for the same place below the home directory, or HOST:PATH)")
-        g.add_argument("--on", metavar="M", help="build what is missing on this machine, and fetch it")
+        g.add_argument("--on", metavar="M1,M2",
+                       help="build what is missing on this machine, and fetch it; of several, on the first that is free "
+                            "(`.`: on this one, in the background)")
         g.add_argument("--detach", action="store_true", help="with --on: don't wait for it; the same command fetches it later")
     sh = sub.choices["show"]
     sh.add_argument("-v", "--verbose", action="store_true", help="show long values and every input file in full")
@@ -585,7 +596,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="find absolute paths in stored results, which tie them to this machine")
     ck.add_argument("kinds", nargs="*", metavar="KIND", help="only these kinds")
     ck.add_argument("--json", action="store_true", help="findings and unsearched files, as JSON")
-    sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
+    gc = sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
+    gc.add_argument("--on", metavar="M1,M2", help="on these machines")
+    ru = sub.add_parser("runs", parents=[common(argparse.SUPPRESS)], help="what was started with --on, and what is in use there")
+    ru.add_argument("machines", nargs="?", metavar="M1,M2", help="default: this one")
+    ru.add_argument("--stop", metavar="RUN", help="end a run")
+    ru.add_argument("--log", metavar="RUN", help="print what a run says, until it ends")
+    ru.add_argument("--json", action="store_true", help="everything, as JSON")
     a = rebuild_option(ap.parse_args(argv))
     global _CWD
     _CWD = os.getcwd()
@@ -593,8 +610,13 @@ def main(argv: list[str] | None = None) -> int:
         a.link = os.path.abspath(a.link)
     try:
         a.file = a.file and os.path.abspath(a.file)
+        for name in ("workers", "on", "machines"):   # loading the project changes the directory
+            if getattr(a, name, None):
+                setattr(a, name, ",".join(os.path.abspath(m) if m.startswith(("./", "../")) else m
+                                          for m in getattr(a, name).split(",")))
         flow = load(a.file)
-        return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "check": cmd_check, "gc": cmd_gc}[a.cmd](flow, a)
+        return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "check": cmd_check, "gc": cmd_gc,
+                "runs": cmd_runs}[a.cmd](flow, a)
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

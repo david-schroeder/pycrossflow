@@ -126,7 +126,7 @@ class Lab:
         for name, text in (("ssh", SSH), ("python3", f'#!/bin/sh\nexec {sys.executable} "$@"\n')):
             (root / "bin" / name).write_text(text)
             (root / "bin" / name).chmod(0o755)
-        self.env = {"LAB": str(root), "HOME": str(root / "here"), "XFLOW_SHELL": f"env PYTHONPATH={REPO}",
+        self.env = {"LAB": str(root), "HOME": str(root / "here"), "XFLOW_SHELL": f"env PYTHONPATH={REPO} XFLOW_QUEUE=build/queue",
                     "PATH": f"{REAL or root / 'bin'}:{os.environ['PATH']}", "PYTHONPATH": str(REPO)}
         for k, v in self.env.items():
             monkeypatch.setenv(k, v)
