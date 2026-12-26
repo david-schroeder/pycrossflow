@@ -514,6 +514,21 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - **Semantic versioning from 1.0:** a change that needs users to act bumps the major
       version; until 1.0 the minor version did that (84, 85).
 
+## Several machines
+
+101. **Ids don't depend on where things are installed.** The example and §9.6 recommended a
+    derived value holding a tool's absolute path. A rule that reads it has that path in its
+    id, so two machines, or two checkouts, with the same sources disagree about what the
+    artifact is. The derived value is now relative to the install root, and the root is a
+    module constant.
+    - **Why not `c.peek()` for the path:** the rule must then also read the version, and
+      nothing notices if it doesn't. A relative path contains the version, so the one read
+      covers both.
+    - **Existing projects** keep working. A rule changed this way gets a new id once, which
+      costs a long step one rebuild. It's worth it once its results are to be used on another
+      machine or in another checkout.
+    - A test plans every kind of the example at two different paths and compares ids and fps.
+
 ## Proposed
 
 These seem useful but were left out to stay minimal (§1.7).

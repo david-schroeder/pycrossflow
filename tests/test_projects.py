@@ -1,6 +1,7 @@
 """v0.3 M2: API fixes (plan rows, optional globs, CommandFailed, uses=) and multi-module
 projects (rule names, package projects, reloading)."""
 import os
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -309,3 +310,17 @@ def test_single_file_and_package_are_ambiguous_only_by_order(tmp_path, monkeypat
     package(tmp_path / "inner")
     monkeypatch.chdir(tmp_path / "inner")
     assert pycrossflow.load().root == tmp_path / "inner"   # nearest project wins
+
+
+def test_example_ids_do_not_depend_on_the_project_path(tmp_path, monkeypatch):
+    """Two machines (or checkouts) with the same sources agree on every id and fp (decision 101)."""
+    example = Path(__file__).resolve().parents[1] / "examples/cpu_sweep"
+    seen = []
+    for place in ("a/proj", "b/somewhere/else"):
+        d = tmp_path / place
+        shutil.copytree(example, d, ignore=shutil.ignore_patterns("build", "results", "__pycache__", ".mypy_cache"))
+        monkeypatch.chdir(d)
+        flow = pycrossflow.load()
+        seen.append({n.name: (n.id, n.fp) for k in flow.kinds for n in flow.plan(k)})
+    assert seen[0] == seen[1]
+    assert {n.split()[0] for n in seen[0]} >= {"filelist", "elf", "simulator", "cycles", "bitstream"}

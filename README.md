@@ -253,10 +253,12 @@ That's the core. The patterns below are all built from rules and points.
   `c.value(...)`, which blocks until the artifact is built, and then decides.
 - **Inapplicability.** `when=Fpga` makes `closed_bitstream` *n/a* for `target=sky130`. `run` can
   raise `Infeasible(reason)`, which is cached like a result.
-- **Tool versions.** A params field, with a `@property` for the binary path. An upgrade then
-  changes exactly the ids of the rules that read it. To follow what is installed, make it a
-  derived value that asks the tool: `return tool_version("vsim", "-version")` (the first
-  line it prints, or `"missing"`).
+- **Tool versions.** A params field, with a `@property` for the binary's path below the install
+  root (`Vivado/2024.2/bin/vivado`). An upgrade then changes exactly the ids of the rules that
+  read it. Keep the root itself in a module constant (`XILINX / c[Tools].vivado_bin`): an
+  absolute path in a config value gives every machine its own ids. To follow what is
+  installed, make the version a derived value that asks the tool:
+  `return tool_version("vsim", "-version")` (the first line it prints, or `"missing"`).
 - **Variants from a registry.** `Sw.variant(name, dir=name, default=i == 0)` in a loop over a
   list of programs, boards or testbenches.
 - **Interactive steps.** GUIs, programming a board or running software on it make no

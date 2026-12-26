@@ -9,7 +9,7 @@ from pycrossflow import Flow, Group, Params, Axis, Artifact, sh, Infeasible
 
 HERE = Path(__file__).resolve().parent
 os.environ["PATH"] = f"{HERE / 'tools'}{os.pathsep}{os.environ.get('PATH', '')}"  # EXAMPLE: stubs
-XILINX = HERE / "tools/Xilinx"  # EXAMPLE: stand-in for /opt/Xilinx
+XILINX = HERE / "tools/Xilinx"  # where it is installed: never part of an id.  EXAMPLE: stand-in for /opt/Xilinx
 
 flow = Flow(resources={"cpu": 16, "vivado": 2})
 
@@ -71,7 +71,7 @@ class Tools(Params):
 
     @property
     def vivado_bin(self) -> str:
-        return f"{XILINX}/Vivado/{self.vivado}/bin/vivado"
+        return f"Vivado/{self.vivado}/bin/vivado"   # below XILINX, so ids are the same on every machine
 
 @flow.config
 class Sweep(Params):
@@ -152,7 +152,7 @@ def run_bench(c):
 def implement(c):
     fl, impl = c.need(Filelist), c[Impl]
     part, directive, seed = c[Fpga].part, impl.directive, impl.seed
-    vivado = c[Tools].vivado_bin
+    vivado = XILINX / c[Tools].vivado_bin
     def run(out):
         sh([vivado, "-mode", "batch", "-source", "scripts/impl.tcl", "-tclargs",
             part, directive, str(seed), *fl.files], cwd=out)

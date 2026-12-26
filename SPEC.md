@@ -388,7 +388,7 @@ A sweep is a request over many points. An aggregation is an ordinary rule that `
 Timing closure, seed sweeps, BMC depth escalation and design-space exploration are each a rule whose plan loops over `c.value()` and decides.
 
 ### 9.6 Tool versions, seeds, hints
-Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a property for the binary path. A tool upgrade then changes exactly the ids of the rules that use that tool. To follow whatever is installed instead, make the version a derived value that asks the tool: `@property def questa(self): return tool_version("vsim", "-version")`. A rule that reads it, even as a bare `c[Tools].questa`, gets a new id when the tool changes. Seeds are ordinary params fields. Threads and verbosity are read with `c.peek`.
+Tool versions live in a params class (`Tools.vivado = "2024.2"`), with a property for the binary's path relative to the install root (`Vivado/2024.2/bin/vivado`). A tool upgrade then changes exactly the ids of the rules that use that tool. The install root is a module constant or an environment variable that the rule joins in front (`XILINX / c[Tools].vivado_bin`): it isn't a config value, so it isn't tracked. A tracked value that holds an absolute path makes ids differ between machines, and between checkouts if the path is inside the project. To follow whatever is installed instead, make the version a derived value that asks the tool: `@property def questa(self): return tool_version("vsim", "-version")`. A rule that reads it, even as a bare `c[Tools].questa`, gets a new id when the tool changes. Seeds are ordinary params fields. Threads and verbosity are read with `c.peek`.
 
 ### 9.7 From pydesignflow
 | pydesignflow | pycrossflow |
@@ -409,6 +409,8 @@ Rules are deliberately not methods of component classes. Keeping steps separate 
 ```python
 from pathlib import Path
 from pycrossflow import Flow, Group, Params, Axis, Artifact, sh, Infeasible
+
+XILINX = Path("/opt/Xilinx")   # where it is installed: never part of an id
 
 flow = Flow(resources={"cpu": 16, "vivado": 2})
 
@@ -470,7 +472,7 @@ class Tools(Params):
 
     @property
     def vivado_bin(self) -> str:
-        return f"/opt/Xilinx/Vivado/{self.vivado}/bin/vivado"
+        return f"Vivado/{self.vivado}/bin/vivado"   # below XILINX, so ids are the same on every machine
 
 @flow.config
 class Sweep(Params):
@@ -551,7 +553,7 @@ def run_bench(c):
 def implement(c):
     fl, impl = c.need(Filelist), c[Impl]
     part, directive, seed = c[Fpga].part, impl.directive, impl.seed
-    vivado = c[Tools].vivado_bin
+    vivado = XILINX / c[Tools].vivado_bin
     def run(out):
         sh([vivado, "-mode", "batch", "-source", "scripts/impl.tcl", "-tclargs",
             part, directive, str(seed), *fl.files], cwd=out)
