@@ -311,6 +311,17 @@ def test_check_runs_as_a_job(app):
     assert job.status == "failed" and "nope" in job.error
 
 
+def test_gc_is_refused_while_a_job_builds(app):
+    n = app.command("get slow")["job"]
+    while not list(app.flow.root.glob("build/store/*/*/crossflow.log")):
+        time.sleep(0.02)
+    gc = wait(app, app.command("gc")["job"])
+    assert gc.status == "failed" and "in use by a build or an action" in gc.error
+    sys.modules["crossflow"].GATE.set()
+    assert wait(app, n).status == "done"
+    assert wait(app, app.command("gc")["job"]).output == "gc: kept 1 entries, removed 0\n"
+
+
 def test_a_dep_the_job_skips_is_not_queued(app):
     mod = sys.modules["crossflow"]
 
