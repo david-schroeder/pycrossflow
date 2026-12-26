@@ -19,7 +19,7 @@ SAMPLE = '''
 import contextlib
 from collections.abc import Iterator
 from pathlib import Path
-from pycrossflow import Artifact, Axis, Flow, Group, Params, sh, tool_version
+from pycrossflow import Artifact, Axis, Flow, Group, Params, rel, sh, tool_version
 
 @contextlib.contextmanager
 def hold(demand: dict[str, int], label: str) -> Iterator[None]:
@@ -52,6 +52,7 @@ def log(c):
     xdc: Path = c.file("top.xdc")
     version: str = tool_version("vivado", "-version")
     def run(out: Path) -> Log:
+        near: str = rel(xdc, start=out / "sim")
         return Log(text=sh(["echo", xdc, version], capture=True).strip())
     return run
 

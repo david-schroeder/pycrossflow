@@ -263,6 +263,29 @@ That's the core. The patterns below are all built from rules and points.
   absolute path in a config value gives every machine its own ids. To follow what is
   installed, make the version a derived value that asks the tool:
   `return tool_version("vsim", "-version")` (the first line it prints, or `"missing"`).
+- **Results that can move.** Another checkout or machine can use a stored result as it is,
+  unless it holds absolute paths. `Path` fields are stored relative. For what a rule writes
+  itself, `rel(path)` gives the path as seen from the out dir:
+
+  ```python
+  def run(out):
+      (out / "files.f").write_text("\n".join(rel(p) for p in [netlist.v, *srcs]))
+      sh(["verilator", "-f", "files.f", ...], cwd=out)
+  ```
+
+  Tools also get `$XFLOW_ROOT` (the project) and `$XFLOW_STORE` (the directory of the
+  `<id>/<fp>/` entries), for file formats that expand variables. `xflow check` searches what is
+  stored for absolute paths that are left, without building anything:
+
+  ```
+  $ xflow check
+  simulator  cpu=small  build/store/14cb…/1f0c…
+    field cmd         1×  /home/me/soc/build/store/14cb…/1f0c…/Vtop
+    files.f (line 1)  2×  /home/me/soc/rtl/core.sv
+
+  6 results checked: 1 with absolute paths
+  ```
+
 - **Variants from a registry.** `Sw.variant(name, dir=name, default=i == 0)` in a loop over a
   list of programs, boards or testbenches.
 - **Interactive steps.** GUIs, programming a board or running software on it make no
@@ -326,6 +349,7 @@ xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
+xflow check [KIND ...] [--json]  # absolute paths left in stored results, which tie them to this machine
 xflow gc                         # keep what `latest` entries reach; delete the rest, failed/ and work/
 ```
 
@@ -335,7 +359,7 @@ walking up from the current directory.
 Exit codes:
 
 - 0: success, including results that are n/a or infeasible
-- 1: a build failed or was blocked, or an action didn't run or raised
+- 1: a build failed or was blocked, an action didn't run or raised, or `xflow check` found something
 - 2: a usage, configuration or project error (nothing was built)
 - 130: interrupted (Ctrl+C); unfinished builds are discarded on the next run
 
@@ -366,6 +390,15 @@ Builds happen in place, because EDA tools embed absolute paths in their outputs.
 whose inputs changed while it ran (its files, or a dep's, edited meanwhile) is kept with a
 `inputs-changed` marker and a warning: it may be of either version, so it is never fresh. A
 sticky rule reuses it as stale; otherwise the next run rebuilds it.
+
+## Upgrading from 1.1
+
+1.2 helps to keep absolute paths out of results: `rel()`, `$XFLOW_ROOT` and `$XFLOW_STORE` for
+tools, and `xflow check`. Nothing needs doing, and existing builds stay fresh.
+
+- **A `Path` field into another artifact's entry** is stored in a new form, so that it holds
+  wherever the store is. pycrossflow 1.1 and older read such a field as absent: don't use one
+  store with both.
 
 ## Upgrading from 1.0
 

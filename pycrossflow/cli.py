@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import term
+from .check import Checker
 from .config import ConfigError, FlowError, Schema, assignments, is_container, strip_optional, suggest, tname
 from .engine import Engine, Node
 from .flow import Flow, load
@@ -501,6 +502,35 @@ def cmd_ls(flow: Flow, a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(flow: Flow, a: argparse.Namespace) -> int:
+    """`xflow check [KIND ...]`: absolute paths left in stored results (each artifact's latest
+    build): in their fields, and in the files of theirs the fields point to."""
+    store, checker = Store(flow.root), Checker(Path(flow.root), Store(flow.root).base)
+    metas = store.entries()
+    kinds = [flow.kind(k)._xf_kind for k in a.kinds] or list(flow.kinds)
+    out, checked, packed = [], 0, 0
+    for i, m in sorted(metas.items(), key=lambda x: (kinds.index(x[1]["kind"]) if x[1]["kind"] in kinds else -1, x[0])):
+        r = store.load(flow.kind(m["kind"]), i, m["fp"]) if m["kind"] in kinds else None
+        if isinstance(r, Artifact):
+            found, unsearched = checker.artifact(r)
+            checked, packed = checked + 1, packed + len(unsearched)
+            if found or unsearched:
+                out.append({"kind": m["kind"], "point": m["point"], "id": i, "path": str(r.out),
+                            "found": [f._asdict() for f in found], "unsearched": unsearched})
+    bad = [r for r in out if r["found"]]
+    if a.json:
+        print(json.dumps(out, indent=1))
+        return 1 if bad else 0
+    for r in bad:
+        print(f"{term.head(r['kind'])}  {term.style(_point(r['point']), 'value')}  {term.style(_rel(r['path']), 'dim')}")
+        print(term.table([[(f["where"], "label"), (f"{f['count']}×", "dim"), (f["path"], "value")] for f in r["found"]], indent=2))
+    n = lambda k, what: f"{k} {what}{'' if k == 1 else 's'}"
+    print(("\n" if bad else "") + term.style(f"{n(checked, 'result')} checked: ", "label")
+          + (f"{len(bad)} with absolute paths" if bad else "no absolute paths")
+          + (f"; {n(packed, 'compressed file')} not searched (--json lists them)" if packed else ""))
+    return 1 if bad else 0
+
+
 def cmd_gc(flow: Flow, a: argparse.Namespace) -> int:
     """`xflow gc`: mark-and-sweep the store from all `latest` entries."""
     kept, removed = Store(flow.root).gc()
@@ -548,6 +578,10 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--status", metavar="S1,S2", help="with --stored: only these statuses (fresh, stale, orphan, ...)")
     ls.add_argument("--json", action="store_true", help="everything, as JSON")
     ls.add_argument("-v", "--verbose", action="store_true", help="show long values (domains, lists) in full")
+    ck = sub.add_parser("check", parents=[common(argparse.SUPPRESS)],
+                        help="find absolute paths in stored results, which tie them to this machine")
+    ck.add_argument("kinds", nargs="*", metavar="KIND", help="only these kinds")
+    ck.add_argument("--json", action="store_true", help="findings and unsearched files, as JSON")
     sub.add_parser("gc", parents=[common(argparse.SUPPRESS)], help="remove unreachable store entries")
     a = rebuild_option(ap.parse_args(argv))
     global _CWD
@@ -556,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         a.link = os.path.abspath(a.link)
     try:
         flow = load(a.file and os.path.abspath(a.file))
-        return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "gc": cmd_gc}[a.cmd](flow, a)
+        return {"get": cmd_get, "show": cmd_show, "do": cmd_do, "ls": cmd_ls, "check": cmd_check, "gc": cmd_gc}[a.cmd](flow, a)
     except FlowError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

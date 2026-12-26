@@ -562,6 +562,29 @@ Boilerplate that projects on pycrossflow wrote for themselves, sometimes identic
     - Compared with 1.0.0 on 4,000 runs over random graphs, edits, deletions, failures and
       options: the same results, except where 1.0.0 was blocked by a dep nobody needed; 17%
       fewer builds; nothing built twice.
+104. **Paths relative to the store.** An entry is at the same place within every store, since
+    ids and fps don't depend on the machine. A path from one entry to another is therefore
+    valid everywhere, if it is written relative.
+    - **`Path` fields into another entry** are stored as `store:<id>/<fp>/...`. They were
+      `root:build/store/...`, right only for the default store, and absolute for any other.
+      Old entries are still read.
+    - **`rel()` leaves paths outside the project and the store alone.** `../../../../../opt/x` would
+      be no better than `/opt/x`, and a file list mixes sources with PDK files.
+    - **`rel()` refuses relative paths** rather than guess what they are relative to.
+    - **`$XFLOW_STORE` is the directory of the entries,** not `$CROSSFLOW_STORE` (one level up):
+      that is what paths are written against.
+    - **Not rewritten automatically:** pycrossflow can't know which strings in a tool's output
+      are paths, and changing files after the tool is done could break them.
+105. **`xflow check` is a command.** It works on what is stored, so a long build made earlier can be
+    checked without running it again. It looks where a dependent would: at the fields and the
+    files they point to. Logs and reports nobody reads are full of harmless paths.
+    - **The home directory counts too,** as tools and PDKs often live there. `/nix/store` doesn't:
+      its paths name their contents.
+    - **Symlinks** with an absolute target are findings; what they link to isn't followed.
+    - It reads about 1.5 GB/s, so the check can later run after every long build.
+    - Tried with Verilator 5.054: a simulator built from a `rel()` file list has no findings and
+      runs after the project is moved. Built from absolute paths, six of its files name them,
+      the binary included.
 
 ## Proposed
 

@@ -1,0 +1,102 @@
+"""`xflow check`: absolute paths left in stored results, which keep them from being used elsewhere."""
+from __future__ import annotations
+
+import mmap
+import os
+import re
+from pathlib import Path, PurePath
+from typing import Any, Iterator, NamedTuple
+
+from .rules import Artifact, fields
+
+SAME_EVERYWHERE = ("/nix/store/",)   # paths that name their contents: the same on every machine
+PACKED = {b"PK\x03\x04": "zip", b"\x1f\x8b": "gzip", b"\xfd7zXZ": "xz", b"\x28\xb5\x2f\xfd": "zstd", b"BZh": "bzip2",
+          b"7z\xbc\xaf": "7z"}
+
+
+class Found(NamedTuple):
+    """An absolute path in a result: `where` (field or file, with the line in a text file), the
+    `path` itself, and how many such paths are there (`count`)."""
+    where: str
+    path: str
+    count: int = 1
+
+
+def _leaves(v: Any) -> Iterator[Any]:
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield k
+            yield from _leaves(x)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _leaves(x)
+    else:
+        yield v
+
+
+class Checker:
+    """Searches artifacts for paths into this machine's project (`root`), its store (`base`) and
+    the user's home directory."""
+
+    def __init__(self, root: Path, base: Path):
+        self.store = (base / "store").resolve()
+        self.inside = (root.resolve(), self.store)
+        # longest first, as `root` as given (a symlink, say) and as it is; none matches `soc2` for `soc`
+        places = sorted({os.path.abspath(p) for p in (root, root.resolve(), base, base.resolve())}, key=len, reverse=True)
+        home = os.path.join(os.path.expanduser("~"), "")
+        self.rx = re.compile(b"(?:" + b"|".join(re.escape(os.fsencode(p)) for p in places) + rb")(?![\w.-])"
+                             + (b"|" + re.escape(os.fsencode(home)) if home != "/" else b""))
+
+    def artifact(self, a: Artifact) -> tuple[list[Found], list[str]]:
+        """What the fields of `a`, and the files of its own they point to, hold; and those of its
+        files that are compressed, so can't be searched."""
+        found: list[Found] = []
+        packed: list[str] = []
+        files: dict[Path, None] = {}
+        for name, v in fields(a).items():
+            hits = []
+            for x in _leaves(v):
+                if isinstance(x, PurePath):   # stored relative, unless it points out of project and store
+                    p = Path(x)
+                    if p.is_relative_to(a.out):
+                        files |= dict.fromkeys(self._files(p))
+                    elif not any(p.is_relative_to(d) for d in self.inside) and not str(p).startswith(SAME_EVERYWHERE):
+                        hits.append(str(p))
+                elif isinstance(x, str):
+                    hits += [self._path(x.encode(errors="surrogateescape"), m.start()) for m in
+                             self.rx.finditer(x.encode(errors="surrogateescape"))]
+            if hits:
+                found.append(Found(f"field {name}", hits[0], len(hits)))
+        for f in files:
+            name = f.relative_to(a.out).as_posix()
+            if f.is_symlink():
+                to = os.readlink(f)
+                if os.path.isabs(to) and not to.startswith(SAME_EVERYWHERE):
+                    found.append(Found(f"{name} (symlink)", to))
+            elif f.is_file() and f.stat().st_size:
+                with open(f, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+                    if any(m[:len(k)] == k for k in PACKED):
+                        packed.append(name)
+                        continue
+                    at = [x.start() for x in self.rx.finditer(m)]
+                    if at:
+                        line = m[:at[0]].count(b"\n") + 1
+                        kind = "binary" if b"\0" in m[:8192] else f"line {line}"
+                        found.append(Found(f"{name} ({kind})", self._path(m, at[0]), len(at)))
+        return found, packed
+
+    @staticmethod
+    def _files(p: Path) -> Iterator[Path]:
+        """`p`, or what is below it if it is a directory (symlinks as they are, not followed)."""
+        if p.is_symlink() or not p.is_dir():
+            yield p
+            return
+        for d, dirs, names in os.walk(p):
+            yield from (Path(d, n) for n in sorted(names) if n not in ("result.json", "meta.json", "crossflow.log"))
+            yield from (q for q in (Path(d, n) for n in dirs) if q.is_symlink())
+
+    @staticmethod
+    def _path(data: Any, start: int) -> str:
+        """The path that starts at `start`: up to a character that rarely belongs to one."""
+        m = re.match(rb"[^\s\0\"'<>|;,:(){}\[\]]+", data[start:start + 300])
+        return os.fsdecode(m.group()) if m else ""

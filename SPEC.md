@@ -184,8 +184,10 @@ Plan must be a deterministic function of its tracked reads, its declared files a
 - `fl.out` is its output directory.
 
 Helpers:
-- `sh(cmd, *, cwd=None, env=None, capture=False)` runs a subprocess. `cmd` items may be `str` or `Path`. It tees the command and its output into the current job's `out/crossflow.log` (found via a contextvar), raises `CommandFailed` on a nonzero exit, and returns stdout when `capture=True`. `CommandFailed` carries `.returncode` and `.output` (the captured stdout, or None), so a nonzero exit can be data: `try: sh(...) except CommandFailed as e: rc = e.returncode`.
-- `logged(cmd) -> list[str]` wraps a command line so that, inside a job, the process's stdout and stderr are appended to the job's `crossflow.log`. It is for launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. Outside a job it returns the command unchanged.
+- `sh(cmd, *, cwd=None, env=None, capture=False)` runs a subprocess. `cmd` items may be `str` or `Path`. It tees the command and its output into the current job's `out/crossflow.log` (found via a contextvar), sets `XFLOW_ROOT` and `XFLOW_STORE` (below), raises `CommandFailed` on a nonzero exit, and returns stdout when `capture=True`. `CommandFailed` carries `.returncode` and `.output` (the captured stdout, or None), so a nonzero exit can be data: `try: sh(...) except CommandFailed as e: rc = e.returncode`.
+- `rel(path, start=None) -> str` is `path` relative to the job's out dir, or to `start`, for what run writes: file lists, scripts, links. Paths into the project or the store become relative; others (`/opt/...`, `/nix/store/...`) are returned as they are, so a mixed list can go through it. It takes absolute paths and works in builds and actions only.
+- In a build or action, tools started with `sh()` or `logged()` get `XFLOW_ROOT` (the project) and `XFLOW_STORE` (the directory holding `<id>/<fp>/`, i.e. `$CROSSFLOW_STORE/store`), for formats that expand variables. `env=` overrides them.
+- `logged(cmd) -> list[str]` wraps a command line so that, inside a job, the process's stdout and stderr are appended to the job's `crossflow.log`. It is for launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. Outside a job it returns the command unchanged (in an action, with the two variables set).
 - `job_log() -> Path | None` is the current job's log, for Python code that writes to it.
 - What Python code in run prints (`print()`, `sys.stdout`, `sys.stderr`) goes to the job's `crossflow.log` as well: once a job has run, `sys.stdout` and `sys.stderr` are wrappers that write to the current job's log inside a job and pass through elsewhere. So tool wrappers can just `print()` and stay usable without pycrossflow. Threads that run starts itself don't inherit the job (a `contextvars` value), and neither do `logging` handlers created with a reference to the old stream.
 - `tool_version(*cmd) -> str` (in `helpers.py`, outside the core) is the first non-empty line `cmd` prints, or `"missing"` if it can't run or prints nothing: for the derived values of a tools params class (§9.6). Cached per process; `load()` clears the cache.
@@ -288,7 +290,8 @@ build/                       # or $CROSSFLOW_STORE (shareable between checkouts/
 - If `build/store/` doesn't exist but `.crossflow/store/` does, pycrossflow warns once per project how to move it (or to set `CROSSFLOW_STORE`). It doesn't move the folder itself.
 - Builds happen **in place** at `store/<id>/<fp>/`, because EDA tools embed absolute paths in their outputs, so the directory can't be renamed afterwards. `result.json` is written last and marks completion. A directory without it is debris; it is removed (under the lock) before rebuilding.
 - Each id has an `flock`. After acquiring it, re-check freshness, since another process may have built the artifact meanwhile.
-- `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to the project root (`root:`), or else as absolute paths (`abs:`).
+- `result.json` holds the kind name and the artifact's fields. Paths are serialized relative to `out` (`out:`), to `store/` for those into another entry (`store:`), to the project root (`root:`), or else as absolute paths (`abs:`).
+- **Results don't depend on where they are.** An id and an fp are the same on every machine, so an entry is at the same place within every store, and `../../<id>/<fp>/x` is valid in all of them. `Path` fields are stored that way. The rest is up to the rules: `rel()` for paths written to files, no absolute paths in `str` fields (`Path` fields, or a placeholder filled in when used, as `Simulator.cmd` in §10), and tool options that keep them out of outputs. `xflow check` (§8.2) finds what is left. Paths from an entry to project sources also need the store at the same place relative to the project, which the default is; with `CROSSFLOW_STORE`, use `$XFLOW_ROOT`.
 - `meta.json` records: rule, kind, version, code hash, reads, globs + file hashes, deps (kind, id, fp, and `key` for a dep built while its inputs changed), the point recipe that first produced the artifact, timing, host, pycrossflow version; for a build whose inputs changed while it ran, also `inputs_changed` and `changed_key` (§5.5).
 - `xflow gc` does mark-and-sweep. Roots are all `latest` entries; it keeps everything reachable from them through `meta.json` deps, deletes the rest, and clears `failed/` and `work/`.
 
@@ -321,6 +324,7 @@ xflow show KIND [ASSIGN ...] [-v] [--part PART ...] [--json] [--explorer]
 xflow do ACTION [ASSIGN ...] [--dry] [--stale ...] [--rebuild ...] [-j N]   # §4.8; one point
 xflow ls [-v] [--json]           # groups, params, kinds, rules and actions by module, resources
 xflow ls --stored [KIND ...] [--status S1,S2] [--json]   # stored artifacts by kind: point, fresh/outdated/stale
+xflow check [KIND ...] [--json]  # absolute paths left in stored results; exit code 1 if there are any
 xflow gc                         # mark-and-sweep (§6)
 ```
 Output is meant for reading:
@@ -329,6 +333,7 @@ Output is meant for reading:
 - `show` and `ls` shorten long values (`[1534 entries: …]`, `{12 keys: …}`), and `show` only counts input files beyond 12, saying which values it shortened. `-v` shows everything.
 - `show --explorer` opens each point's store folder in the system's file explorer: the fresh entry, else the latest built. That's at most 5 windows, so a bigger sweep must be narrowed. Unbuilt points, and sessions without a display, are errors that give the command to build, or the folder's path.
 - `ls --stored` lists every stored artifact (the latest entry of each id) by kind: its point, status and build time. Statuses come from a dry plan of the stored points, so nothing is built. An entry the flow no longer produces at its point (its kind, keys or rule changed) is `orphan`, with the reason. `KIND ...` and `--status` narrow the list, and `--json` gives it as JSON.
+- `check` searches the latest build of every stored artifact (or of the given kinds) for absolute paths: in its fields, and in the files of its own that they point to (a directory: everything below it). It looks for paths into the project, the store and the home directory, for symlinks to absolute targets, and for `Path` fields pointing outside the project. `/nix/store/...` is fine, being the same everywhere. Files no field points to, logs among them, aren't part of the result. Compressed files (a zip, such as a Vivado checkpoint) can't be searched; they are counted, and `--json` names them. Not every finding does harm: debug info in an ELF names its sources, too.
 - `show` lists a build's absent fields (§5.3) among its fields, marked as not in this build, and `--json` gives them as `absent`.
 - `show --part PART` prints one part in full: `point`, `rule`, `id`, `fp`, `status`, `path`, `reason`, `reads`, `files` (hash, then file), `fields` or `deps`, or one value, `reads.KEY` or `fields.NAME`. Lists come one entry per line and dicts as aligned rows. With `--json`, the parts (or everything) come as JSON.
 `ASSIGN` forms:
@@ -342,7 +347,7 @@ Several sweeps form a cartesian product. Every point is validated (§3.3) before
 - `--link DIR` symlinks each result's out dir to `DIR/<k=v,k=v>` (swept keys only; `/` in values replaced by `_`).
 - `ls --json` prints `flow.describe()`.
 
-Exit codes: 0 success (n/a and infeasible results included); 1 a build failed or was blocked, or an action did not run or raised; 2 a usage or configuration error, before anything is built; 130 interrupted.
+Exit codes: 0 success (n/a and infeasible results included); 1 a build failed or was blocked, an action did not run or raised, or `check` found something; 2 a usage or configuration error, before anything is built; 130 interrupted.
 
 ### 8.3 Python API
 ```python
@@ -366,6 +371,7 @@ pycrossflow/rules.py      Artifact, rule registration, selection, plan context, 
 pycrossflow/engine.py     planning, ids/fps, policy, scheduler, sh
 pycrossflow/store.py      layout, locks, (de)serialization, gc
 pycrossflow/flow.py       Flow object, project loading, Python API
+pycrossflow/check.py      the search behind `xflow check`
 pycrossflow/helpers.py    helpers for project code the core doesn't use (tool_version)
 pycrossflow/cli.py        argparse front end (entry point `xflow`)
 tests/  examples/cpu_sweep/
@@ -497,9 +503,9 @@ class Elf(Artifact):
     elf: Path
 
 class Simulator(Artifact):
-    cmd: list[str]
+    cmd: list[str]   # with {out} and {elf} filled in where it runs: a string keeps the path it was given
     def command(self, elf: Path) -> list[str]:
-        return [a.replace("{elf}", str(elf)) for a in self.cmd]
+        return [a.replace("{out}", str(self.out)).replace("{elf}", str(elf)) for a in self.cmd]
 
 class Cycles(Artifact):
     cycles: int
@@ -541,7 +547,7 @@ def verilate(c):
     def run(out):
         defs = [f"-D{k}={v}" for k, v in fl.defines.items()]
         sh(["verilator", "--binary", "--top-module", fl.top, *defs, *fl.files, "-Mdir", out])
-        return Simulator(cmd=[str(out / f"V{fl.top}"), "+elf={elf}"])
+        return Simulator(cmd=[f"{{out}}/V{fl.top}", "+elf={elf}"])
     return run
 
 @flow.rule(Simulator, when=Iss)

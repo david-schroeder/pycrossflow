@@ -15,7 +15,7 @@ import time
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal, overload
+from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, overload
 
 from .config import FlowError, H, Point, assignments, canon, say, suggest, warn
 from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, MissingField, NotApplicable, Outcome,
@@ -23,6 +23,21 @@ from .rules import (Artifact, Blocked, CommandFailed, Ctx, Infeasible, MissingFi
 from .store import Store
 
 _log: contextvars.ContextVar[Path | None] = contextvars.ContextVar("crossflow_log", default=None)
+
+
+class _Where(NamedTuple):
+    """Where the running build or action writes, and the directories paths are relative to."""
+    out: Path
+    root: Path
+    store: Path
+
+    @property
+    def env(self) -> dict[str, str]:
+        """The variables tools get, for file formats that expand them."""
+        return {"XFLOW_ROOT": str(self.root), "XFLOW_STORE": str(self.store)}
+
+
+_where: contextvars.ContextVar[_Where | None] = contextvars.ContextVar("crossflow_where", default=None)
 _hashes: dict[tuple[str, int, int], str] = {}
 
 
@@ -39,11 +54,13 @@ def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None
        env: dict[str, str] | None = None, capture: bool = False) -> str | None:
     """Run a command; tee it and its output into the current job's crossflow.log.
 
-    `env` is added to the inherited environment. Returns stdout if `capture`; raises
-    `CommandFailed` on a nonzero exit.
+    `env` is added to the inherited environment, as are `XFLOW_ROOT` (the project) and
+    `XFLOW_STORE` (the directory holding `<id>/<fp>/`) in a build or action. Returns stdout if
+    `capture`; raises `CommandFailed` on a nonzero exit.
     """
     args = [os.fspath(a) for a in cmd]
-    logp = _log.get()
+    logp, where = _log.get(), _where.get()
+    env = {**(where.env if where else {}), **(env or {})}
     log = open(logp, "a") if logp else None
     try:
         if log:
@@ -62,6 +79,28 @@ def sh(cmd: Iterable[str | os.PathLike], *, cwd: str | os.PathLike | None = None
     return p.stdout if capture else None
 
 
+def rel(path: str | os.PathLike[str], start: str | os.PathLike[str] | None = None) -> str:
+    """`path` relative to the running job's out dir, for what a build writes: file lists, scripts,
+    links. Every store has an entry at the same place, so such a path stays valid when the
+    result is used on another machine or in another checkout.
+
+    `start`: relative to this directory instead, such as the one a tool runs in. Only paths into
+    the project or the store become relative; others (`/opt/...`, `/nix/store/...`) are returned
+    as they are. In an action, the out dir is its work dir.
+    """
+    where = _where.get()
+    if where is None:
+        raise FlowError("rel() needs a running build or action: call it in run, not while planning")
+    for p in (path, *([start] if start is not None else [])):
+        if not os.path.isabs(p):
+            raise FlowError(f"rel() takes absolute paths, got {os.fspath(p)!r}")
+    # as given, else as it really is: a project reached through a symlink, say
+    for p in (os.path.normpath(path), os.path.realpath(path)):
+        if any(Path(p).is_relative_to(d) for d in (where.root, where.store)):
+            return os.path.relpath(p, os.path.realpath(where.out if start is None else start))
+    return os.fspath(path)
+
+
 def job_log() -> Path | None:
     """The current job's crossflow.log, or None outside a job."""
     return _log.get()
@@ -70,11 +109,13 @@ def job_log() -> Path | None:
 def logged(cmd: Iterable[str | os.PathLike]) -> list[str]:
     """Wrap a command line so that, inside a job, its stdout and stderr go to the job's log.
 
-    For launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. Outside a job
-    the command is returned unchanged.
+    For launchers that don't use `sh()`, such as notcl's `TclTool.cmdline()`. In a build or
+    action it also sets the variables `sh()` does. Elsewhere the command is returned unchanged.
     """
-    args, logp = [os.fspath(a) for a in cmd], _log.get()
-    return ["sh", "-c", 'f=$1; shift; exec "$@" >>"$f" 2>&1', "sh", str(logp), *args] if logp else args
+    args, logp, where = [os.fspath(a) for a in cmd], _log.get(), _where.get()
+    if logp:
+        args = ["sh", "-c", 'f=$1; shift; exec "$@" >>"$f" 2>&1', "sh", str(logp), *args]
+    return ["env", *(f"{k}={v}" for k, v in where.env.items()), *args] if where else args
 
 
 class _JobOutput:
@@ -331,7 +372,7 @@ class Engine:
                     f"{d.name} {r.status}: {r.reason}")
 
         def held(work: Path) -> Any:
-            with self._hold(action.resources, f"{action.name} {point}"):
+            with self._hold(action.resources, f"{action.name} {point}"), self._in(work):
                 return run(work)
         return held
 
@@ -339,6 +380,15 @@ class Engine:
         """The flow's `hold` for a run's declared demand; nothing without one or for no demand."""
         hold = self.flow.hold
         return hold(dict(demand), label) if hold and demand else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def _in(self, out: Path) -> Iterator[None]:
+        """While a run writes to `out`: what `rel()` and `sh()` go by."""
+        token = _where.set(_Where(Path(out), self.root, self.store.dir))
+        try:
+            yield
+        finally:
+            _where.reset(token)
 
     def wait(self, node: Node) -> Artifact:
         """Block until `node` is built (for `c.value()`); raise if it produced no artifact."""
@@ -571,7 +621,8 @@ class Engine:
                 route_output()
                 t0, token = time.time(), _log.set(out / "crossflow.log")
                 try:
-                    result: Artifact | Outcome = node.run(out)
+                    with self._in(out):
+                        result: Artifact | Outcome = node.run(out)
                     if not isinstance(result, node.kind):
                         raise FlowError(f"rule {node.rule.name} returned {result!r}, expected a "
                                         f"{node.kind.__name__}")

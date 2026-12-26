@@ -118,7 +118,7 @@ class Store:
     def _enc(self, v: Any, out: Path) -> Any:
         if isinstance(v, PurePath):
             p = Path(os.path.abspath(v))
-            for tag, base in (("out", out), ("root", self.root)):
+            for tag, base in (("out", out), ("store", self.dir), ("root", self.root)):
                 if p.is_relative_to(base):
                     return f"{tag}:{p.relative_to(base).as_posix()}"
             return f"abs:{p}"
@@ -135,7 +135,7 @@ class Store:
             return v
         if inner is Path:
             tag, _, rest = v.partition(":")
-            return {"out": out, "root": self.root, "abs": Path("/")}[tag] / rest
+            return {"out": out, "store": self.dir, "root": self.root, "abs": Path("/")}[tag] / rest
         if typing.get_origin(inner) is list and args == (Path,):
             return [self._dec(x, Path, out) for x in v]
         if typing.get_origin(inner) is dict and args[1:] == (Path,):

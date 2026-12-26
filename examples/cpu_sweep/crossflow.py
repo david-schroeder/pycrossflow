@@ -88,9 +88,9 @@ class Elf(Artifact):
     elf: Path
 
 class Simulator(Artifact):
-    cmd: list[str]
+    cmd: list[str]   # with {out} and {elf} filled in where it runs: a string keeps the path it was given
     def command(self, elf: Path) -> list[str]:
-        return [a.replace("{elf}", str(elf)) for a in self.cmd]
+        return [a.replace("{out}", str(self.out)).replace("{elf}", str(elf)) for a in self.cmd]
 
 class Cycles(Artifact):
     cycles: int
@@ -132,7 +132,7 @@ def verilate(c):
     def run(out):
         defs = [f"-D{k}={v}" for k, v in fl.defines.items()]
         sh(["verilator", "--binary", "--top-module", fl.top, *defs, *fl.files, "-Mdir", out])
-        return Simulator(cmd=[str(out / f"V{fl.top}"), "+elf={elf}"])
+        return Simulator(cmd=[f"{{out}}/V{fl.top}", "+elf={elf}"])
     return run
 
 @flow.rule(Simulator, when=Iss)
