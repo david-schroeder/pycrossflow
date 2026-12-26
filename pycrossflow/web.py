@@ -489,7 +489,7 @@ class App:
         for job in list(self.jobs):
             for n in list(job.engine.nodes.values()) if job.engine else []:
                 r = n.result
-                if job.status == "running" and r is None:
+                if job.status == "running" and r is None and n.action != "skip":   # skipped: nothing needs it
                     running = n.action == "build" and n.fp and (
                         self.store.dir / n.id / n.fp / "crossflow.log").exists()
                     out[n.id] = ("running" if running else "queued", "")

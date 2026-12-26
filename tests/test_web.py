@@ -303,6 +303,33 @@ def test_plans_only_when_something_changed(app, monkeypatch):
     assert by_kind(app.state(), "slow")[0]["status"] == "fresh" and len(plans) == during + 1
 
 
+def test_a_dep_the_job_skips_is_not_queued(app):
+    mod = sys.modules["crossflow"]
+
+    class Late(pycrossflow.Artifact):
+        n: int
+
+    @app.flow.rule(Late)
+    def late(c):
+        cy = c.need(mod.Cycles)
+        return lambda out: mod.GATE.wait(10) and Late(n=cy.cycles)
+    wait(app, app.command("get cycles sw.bench=coremark")["job"])
+    (elf,) = by_kind(app.state(), "elf")
+    shutil.rmtree(app.store.dir / elf["id"])
+    app.state(fresh=True)
+    n = app.command("get late sw.bench=coremark")["job"]
+    for _ in range(100):
+        now = {x["kind"]: x["status"] for x in app.state()["nodes"]}
+        if now.get("late") == "running":
+            break
+        time.sleep(0.05)
+    assert now["late"] == "running" and now["cycles"] == "fresh" and now["elf"] == "missing"   # not "queued"
+    mod.GATE.set()
+    wait(app, n)
+    now = {x["kind"]: x["status"] for x in app.state()["nodes"]}
+    assert now["late"] == "fresh" and now["elf"] == "missing"
+
+
 def test_the_page_never_waits_for_a_plan(app):
     mod = sys.modules["crossflow"]
     wait(app, app.command("get gated")["job"])

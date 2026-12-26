@@ -1,7 +1,7 @@
 {
   "name": "pycrossflow-webui",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "Optional web UI for pycrossflow (xflow web). Built into ../pycrossflow/webui/.",
   "type": "module",
